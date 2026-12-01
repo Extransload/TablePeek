@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { escapeSqlIdentifier, quoteIdentifier } from "../dataQuery";
 import { capabilitiesOf } from "../engines";
 import { createTableSql, dependencyOrder, draftsFromDetail, dumpIndexSql, foreignKeySql, quoteIdent } from "../ddl";
-import { suggestFilename } from "../export";
+import { exportBaseName } from "../export";
 import { declaredAs } from "../grid/columns";
 import { t, uiLocale } from "../i18n";
 import { formatBytes } from "../format";
@@ -10,9 +10,10 @@ import { decoderFor, ENCODING_LABELS, IMPORT_ENCODINGS } from "../importParse";
 import { cancelJob, startJob } from "../jobs";
 import type { SqlDialect } from "../engines/sqlDialect";
 import { getSettings } from "../settings";
-import { store, type DumpProgress, type DumpTablePlan, type EngineMeta, type TableDetail } from "../store";
+import { store, type EngineMeta, type ExportItemPlan, type TableDetail } from "../store";
 import { ErrorNotice, notifyError } from "./ErrorNotice";
 import { FolderIcon, StopIcon } from "./icons";
+import { joinPath, SaveLocation, startServerExport, useSaveFolder } from "./SaveLocation";
 import { Select } from "./Select";
 import { SqlPreview } from "./SqlEditor";
 
@@ -25,8 +26,7 @@ interface DumpModalProps {
   onRestored(): void;
 }
 
-// How often a running backup or restore is asked how far it has got.
-const BACKUP_POLL_MS = 300;
+// How often a running restore is asked how far it has got.
 const RESTORE_POLL_MS = 250;
 // The start of an SQL file, previewed before it runs.
 const RESTORE_PREVIEW_BYTES = 100000;
@@ -69,11 +69,15 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
   // per statement, and a failure or a stop rolls it all back.
   const [restoreInOne, setRestoreInOne] = useState(false);
   const transactional = capabilitiesOf(meta)?.transactions !== "none";
-  // How far the running backup has got, as a line of text; null when none runs.
-  const [backupStatus, setBackupStatus] = useState<string | null>(null);
-  // The running restore's and backup's jobs: Stop here and in the jobs queue both cancel them.
+  // The backup's plan is being laid out (structures read) and handed over.
+  const [backupStarting, setBackupStarting] = useState(false);
+  const [folder, setFolder] = useSaveFolder();
+  const [opened] = useState(() => new Date());
+  // null: the suggested name.
+  const [fileName, setFileName] = useState<string | null>(null);
+  const backupName = fileName ?? exportBaseName(`${baseName(meta)}_backup`, opened);
+  // The running restore's job: Stop here and in the jobs queue both cancel it.
   const restoreJobRef = useRef<string | null>(null);
-  const backupJobRef = useRef<string | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -141,12 +145,12 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
   }
 
   // The page lays the file out (comments, structures, indexes, keys) and
-  // the server writes it, each table's rows read straight from the database
-  // as INSERT statements, into a download the browser saves as it comes:
-  // no row limit, and the page never holds the file.
+  // the server writes it to the chosen path, each table's rows read straight
+  // from the database as INSERT statements: no row limit, and the page never
+  // holds the file. The jobs queue follows it once this window has handed it over.
   async function runBackup(): Promise<void> {
     const tables = meta.tables.filter((name) => selected.has(name));
-    if (tables.length === 0 || busy) {
+    if (tables.length === 0 || busy || folder === null) {
       return;
     }
     // An import's rows aren't committed yet: a backup now would hold them.
@@ -154,22 +158,10 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
       setError(t("가져오기가 진행 중입니다. 끝난 뒤 다시 실행하세요."));
       return;
     }
-    // Set once the server has the plan; a stop before then ends it here.
-    let dumpId: string | null = null;
-    const job = startJob(t("백업"), t("{count}개 테이블", { count: tables.length }), tables.length, {
-      cancellable: true,
-      onCancel: () => {
-        if (dumpId !== null) {
-          void store.stopDump(conn, dumpId).catch(() => undefined);
-        }
-      },
-    });
-    backupJobRef.current = job.id;
     setBusy(true);
+    setBackupStarting(true);
     setError(null);
     setInfo(null);
-    setBackupStatus(t("테이블 구조를 읽는 중…"));
-    const stopped = t("백업을 중지했습니다");
     try {
       // Structures first: tables go parents first, so creates and inserts find
       // what they reference; each table's indexes follow its rows, and foreign
@@ -178,43 +170,41 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
       const details = new Map<string, TableDetail>();
       const failures = new Map<string, unknown>();
       for (const table of tables) {
-        if (job.signal.aborted) {
-          break;
-        }
         try {
           details.set(table, await store.fetchTableDetail(conn, table));
         } catch (err) {
           failures.set(table, err);
         }
       }
-      if (job.signal.aborted) {
-        report(stopped, false);
-        return;
-      }
       const keysAfter = includeDdl && !dialect.keysInCreate;
       // The engine pages by the server's token: its rows come in its own
       // order, not the key's.
       const cursor = capabilitiesOf(meta)?.cursor_paging === true;
-      const skipped = new Set<string>();
-      const plan: DumpTablePlan[] = [];
+      const plan: ExportItemPlan[] = [];
       for (const table of dependencyOrder(tables, (name) => details.get(name)?.foreign_keys.map((fk) => fk.ref_table) ?? [])) {
         const detail = details.get(table);
         // Named as toSqlInserts names a table, for the INSERTs the server writes.
         const target = quoteIdentifier(table, dialect);
+        const item = {
+          name: table,
+          entry: table,
+          native: false,
+          target,
+          single_row: dialect.singleRowValues === true,
+          own_session: true,
+        };
         if (detail === undefined) {
-          skipped.add(table);
           plan.push({
-            name: table,
+            ...item,
             before: lines([
               // A multi-line reason would leave the comment and run as SQL on restore.
               `-- ${table}: skipped (${errorOf(failures.get(table), "could not read the structure").replace(/\s+/g, " ")})`,
               "",
             ]),
             select: null,
-            target,
             columns: [],
-            single_row: dialect.singleRowValues === true,
             after: "",
+            expected_rows: null,
           });
           continue;
         }
@@ -245,21 +235,22 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
           select = `SELECT * FROM ${quoteIdent(dialect, table)}${order !== null ? ` ORDER BY ${order}` : ""}`;
         }
         const names = detail.columns.map((column) => column.name);
+        const numeric = declaredAs("number", names, detail, dialect);
         const binary = declaredAs("binary", names, detail, dialect);
         const after = includeDdl ? dumpIndexSql(dialect, table, detail).map((statement) => `${statement};`) : [];
         plan.push({
-          name: table,
+          ...item,
           before: lines(before),
           select,
-          target,
           columns: detail.columns.map((column, c) => ({
             name: column.name,
             quoted: escapeSqlIdentifier(column.name, dialect),
+            numeric: numeric[c] === true,
             binary: binary[c] === true,
             declared: column.decl_type ?? null,
           })),
-          single_row: dialect.singleRowValues === true,
           after: lines([...after, ""]),
+          expected_rows: detail.row_count_estimate ?? null,
         });
       }
       // The file reads the same whatever the UI language, so backups compare.
@@ -286,89 +277,40 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
       } else {
         last.before = last.before.slice(0, -1);
       }
-      const id = await store.startDump(conn, {
-        filename: suggestFilename(`${baseName(meta)}_backup`, "sql"),
-        head,
-        tables: plan,
-        tail,
-      });
-      dumpId = id;
-      // Stopped while the server took the plan: its onCancel had no id to stop.
-      if (job.signal.aborted) {
-        void store.stopDump(conn, id).catch(() => undefined);
-        report(stopped, false);
-        return;
-      }
-      // The browser downloads the file itself, as the server writes it.
-      const link = document.createElement("a");
-      link.href = store.dumpDownloadUrl(conn, id);
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-      for (;;) {
-        await new Promise((resolve) => window.setTimeout(resolve, BACKUP_POLL_MS));
-        if (job.signal.aborted) {
-          report(stopped, false);
-          return;
-        }
-        const progress: DumpProgress = await store.dumpProgress(conn, id);
-        if (progress.state === "done") {
-          job.finish();
-          report(t("백업 파일을 만들었습니다"), false);
-          return;
-        }
-        if (progress.state === "failed") {
-          const message = errorOf(progress.error, t("백업에 실패했습니다"));
-          job.fail(message);
-          report(message, true);
-          return;
-        }
-        if (progress.state === "stopped") {
-          job.fail(stopped);
-          report(stopped, false);
-          return;
-        }
-        const table = progress.table;
-        const where =
-          table === null
-            ? null
-            : skipped.has(table)
-              ? t("{table} 건너뜀", { table })
-              : progress.rows > 0
-                ? `${table} · ${t("{count}행", { count: progress.rows.toLocaleString(uiLocale()) })}`
-                : table;
-        if (progress.state === "waiting") {
-          job.update(0, t("내려받기를 기다리는 중…"));
-        } else if (where !== null) {
-          job.update(progress.tables_done, where);
-        } else {
-          job.update(progress.tables_done);
-        }
-        if (mountedRef.current) {
-          setBackupStatus(
-            progress.state === "waiting"
-              ? t("내려받기를 기다리는 중…")
-              : `${t("테이블 {done} / {total} · {bytes}", {
-                  done: progress.tables_done.toLocaleString(uiLocale()),
-                  total: progress.tables.toLocaleString(uiLocale()),
-                  bytes: formatBytes(progress.bytes) ?? "",
-                })}${where !== null ? ` · ${where}` : ""}`,
-          );
-        }
+      const id = await startServerExport(
+        conn,
+        {
+          path: joinPath(folder, `${backupName.trim()}.sql`),
+          overwrite: false,
+          format: "sql",
+          gzip: false,
+          csv: {
+            header: true,
+            bom: false,
+            delimiter: ",",
+            quote: '"',
+            line_break: "\r\n",
+            decimal: ".",
+            null_as_empty: true,
+            line_break_as_space: false,
+          },
+          native: null,
+          head,
+          tail,
+          items: plan,
+        },
+        t("백업"),
+      );
+      // Followed in the jobs queue from here on.
+      if (id !== null && mountedRef.current) {
+        onClose();
       }
     } catch (err) {
-      if (job.signal.aborted) {
-        report(stopped, false);
-        return;
-      }
-      const message = errorOf(err, t("백업에 실패했습니다"));
-      job.fail(message);
-      report(message, true);
+      report(errorOf(err, t("백업에 실패했습니다")), true);
     } finally {
-      backupJobRef.current = null;
       if (mountedRef.current) {
         setBusy(false);
-        setBackupStatus(null);
+        setBackupStarting(false);
       }
     }
   }
@@ -615,7 +557,17 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
                     <span>{t("데이터 (INSERT)")}</span>
                   </label>
                 </div>
-                {backupStatus !== null ? <p className="helper">{backupStatus}</p> : null}
+                {backupStarting ? <p className="helper">{t("테이블 구조를 읽는 중…")}</p> : null}
+              </section>
+              <section className="export-section">
+                <SaveLocation
+                  folder={folder}
+                  name={backupName}
+                  extension=".sql"
+                  disabled={busy}
+                  onFolder={setFolder}
+                  onName={setFileName}
+                />
               </section>
             </>
           ) : (
@@ -691,26 +643,16 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
             {t("닫기")}
           </button>
           {tab === "backup" ? (
-            backupStatus !== null ? (
-              <>
-                <button type="button" onClick={onClose}>
-                  {t("백그라운드에서 계속")}
-                </button>
-                <button type="button" onClick={() => backupJobRef.current !== null && cancelJob(backupJobRef.current)}>
-                  <StopIcon size={10} />
-                  {t("중지")}
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="primary"
-                disabled={busy || selected.size === 0 || (!includeDdl && !includeData)}
-                onClick={() => void runBackup()}
-              >
-                {t("백업 다운로드")}
-              </button>
-            )
+            <button
+              type="button"
+              className="primary"
+              disabled={
+                busy || selected.size === 0 || (!includeDdl && !includeData) || folder === null || backupName.trim() === ""
+              }
+              onClick={() => void runBackup()}
+            >
+              {t("백업 저장")}
+            </button>
           ) : restoreProgress !== null ? (
             <>
               <button type="button" onClick={onClose}>

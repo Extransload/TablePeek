@@ -931,7 +931,7 @@ export function AggregationPanel({ ns, connKey, tabKey, draft, onDraftChange, co
           }}
         />
       ) : null}
-      {dialog === "export" && codePipeline !== null ? <ExportModal ns={ns} source={{ kind: "aggregate", pipeline: codePipeline }} notify={host.notify} onClose={() => setDialog(null)} /> : null}
+      {dialog === "export" && codePipeline !== null ? <ExportModal ns={ns} source={{ kind: "aggregate", pipeline: codePipeline }} onClose={() => setDialog(null)} /> : null}
       {detail !== null ? <DocDetailPanel>{detail}</DocDetailPanel> : null}
     </div>
   );

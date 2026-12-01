@@ -1,18 +1,20 @@
 // A GridFS bucket's tab (MONGODB.md §8.1): the files of `<bucket>.files`
 // with name, size, upload date, content type and metadata, searched by name
 // (or by a filter written as a document), sorted by a header click and paged.
-// Files download straight from the server, upload from the file picker or by
+// Files download through the server, which writes them where the user picks
+// as a job in the queue; they upload from the file picker or by
 // dropping them on the list (with progress, one request each), delete after
 // confirmation, and open to their whole file document.
 
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { ErrorNotice, notifyError } from "../../../components/ErrorNotice";
+import { saveSourceAs } from "../../../components/SaveLocation";
 import { CloseIcon, DownloadIcon, EyeIcon, RefreshIcon, SearchIcon, TrashIcon, UploadIcon } from "../../../components/icons";
 import { Gauge } from "../../../components/Gauge";
 import { LoadingState } from "../../../components/Spinner";
 import { formatBytes } from "../../../format";
 import { say, t, uiLocale } from "../../../i18n";
-import { count, gridFsDelete, gridFsDownloadUrl, gridFsFiles, gridFsUpload, isAbort, toNumber, type Namespace } from "../api";
+import { count, gridFsDelete, gridFsFiles, gridFsUpload, isAbort, toNumber, type Namespace } from "../api";
 import { BsonDate, Int32, bsonDoc, isDocument, stringifyJson, toEJSON, type BsonDocument, type BsonValue } from "../bson";
 import { toShell, toShellPretty } from "../format";
 import { parseFilter } from "../shell/parse";
@@ -207,6 +209,13 @@ export function GridFsTab({ conn, db, bucket, tabKey, notify, onChanged }: GridF
         },
       });
     });
+
+  // The server writes the file where the user picks, as a job in the queue.
+  function download(file: BsonDocument): void {
+    const name = String(file.get("filename") ?? "") || t("파일");
+    const id = toEJSON(file.get("_id") ?? null);
+    void saveSourceAs(conn, name, { kind: "grid_fs", file: { db, bucket, id } }, t("GridFS 내려받기"));
+  }
 
   async function remove(file: BsonDocument): Promise<void> {
     const id = file.get("_id") ?? null;
@@ -435,10 +444,10 @@ export function GridFsTab({ conn, db, bucket, tabKey, notify, onChanged }: GridF
                         <EyeIcon size={10} />
                         {t("보기")}
                       </button>
-                      <a className="icon-text-button" href={gridFsDownloadUrl(conn, db, bucket, id)} download>
+                      <button type="button" className="icon-text-button" onClick={() => download(file)}>
                         <DownloadIcon size={10} />
                         {t("내려받기")}
-                      </a>
+                      </button>
                       <button
                         type="button"
                         className="icon-text-button mg-danger-text gauge-host"
@@ -482,10 +491,10 @@ export function GridFsTab({ conn, db, bucket, tabKey, notify, onChanged }: GridF
           foot={
             <>
               <span className="spacer" />
-              <a className="icon-text-button mg-gridfs-link" href={gridFsDownloadUrl(conn, db, bucket, shown.get("_id") ?? null)} download>
+              <button type="button" className="icon-text-button mg-gridfs-link" onClick={() => download(shown)}>
                 <DownloadIcon size={10} />
                 {t("내려받기")}
-              </a>
+              </button>
               <button type="button" className="primary" onClick={() => setShown(null)}>
                 {t("닫기")}
               </button>
@@ -507,10 +516,10 @@ export function GridFsTab({ conn, db, bucket, tabKey, notify, onChanged }: GridF
               query={query}
               foot={
                 <div className="mg-detail-foot">
-                  <a className="icon-text-button" href={gridFsDownloadUrl(conn, db, bucket, pickedFile.get("_id") ?? null)} download>
+                  <button type="button" className="icon-text-button" onClick={() => download(pickedFile)}>
                     <DownloadIcon size={10} />
                     {t("내려받기")}
-                  </a>
+                  </button>
                 </div>
               }
             />

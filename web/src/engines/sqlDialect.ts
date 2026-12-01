@@ -174,7 +174,7 @@ export interface SqlDialect {
   // the usual (ClickHouse makes a part per insert).
   importChunkRows?: number;
   // Exports of whole tables to CSV and JSON are written by the database
-  // itself and streamed (POST /api/sql/export), with no row limit.
+  // itself, into the file the server writes (POST /api/export).
   nativeExport?: boolean;
   // The editor's snippets between the first rows and EXPLAIN, where the
   // standard COUNT, INSERT, UPDATE and CREATE INDEX don't fit the engine.

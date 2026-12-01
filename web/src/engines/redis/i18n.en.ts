@@ -118,7 +118,6 @@ export const REDIS_EN: Record<string, string> = {
   "키 {count}개를 지웁니다. 되돌릴 수 없습니다.": "Deletes {count} keys. This can't be undone.",
   "키를 지웠습니다": "Key deleted",
   "키 {count}개를 지웠습니다": "{count} keys deleted",
-  "내보냈습니다": "Exported",
 
   // ---- key details ----
   "키가 없습니다 (지워졌거나 만료되었습니다)": "The key doesn't exist (deleted or expired)",

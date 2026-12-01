@@ -11,10 +11,10 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useRowMotion } from "../../../components/Collapse";
-import { ErrorNotice } from "../../../components/ErrorNotice";
+import { ErrorNotice, notifyError } from "../../../components/ErrorNotice";
 import { ChevronIcon, DownloadIcon, RefreshIcon, ShieldIcon } from "../../../components/icons";
 import { LoadingState } from "../../../components/Spinner";
-import { downloadBlob } from "../../../export";
+import { saveBlobAs } from "../../../components/SaveLocation";
 import { t, uiLocale } from "../../../i18n";
 import { aggregate, count, isAbort, type CountResult, type Namespace } from "../api";
 import { BsonDate, Int32, ObjectId, bsonDoc, type BsonDocument, type BsonTypeName, type BsonValue } from "../bson";
@@ -27,7 +27,6 @@ import { DocDetailPanel, FactsList, NothingSelected, type Fact } from "./DocDeta
 import { GeoMap } from "./GeoMap";
 import { MongoEditor } from "./MongoEditor";
 import { arrowStep } from "./selection";
-import type { DocHost } from "./types";
 import "./panels.css";
 import "./schema.css";
 
@@ -39,7 +38,6 @@ export interface SchemaPanelProps {
   filterText: string;
   // False while another sub-tab is in front.
   active: boolean;
-  host: DocHost;
   // A clicked value or bar: `value` goes at `path` in the filter (a value,
   // or an operator document such as { $gte, $lt } or { $size }) and the
   // workbench shows the documents.
@@ -398,7 +396,7 @@ function FieldRow({ field, geo, sampleSize, open, selected, onToggle, onPick, on
   );
 }
 
-export function SchemaPanel({ ns, facts, filterText, active, host, onFilter, onDraft }: SchemaPanelProps) {
+export function SchemaPanel({ ns, facts, filterText, active, onFilter, onDraft }: SchemaPanelProps) {
   const key = `${ns.conn}\u0000${ns.db}\u0000${ns.coll}`;
   const mem = useMemo(() => {
     let m = memory.get(key);
@@ -602,8 +600,8 @@ export function SchemaPanel({ ns, facts, filterText, active, host, onFilter, onD
             if (result === null) {
               return;
             }
-            downloadBlob(`${ns.coll}-schema.json`, schemaExport(result.analysis, { db: ns.db, coll: ns.coll, filter: result.filter, at: result.at }), "application/json");
-            host.notify(t("{name}을 저장했습니다", { name: `${ns.coll}-schema.json` }));
+            const text = schemaExport(result.analysis, { db: ns.db, coll: ns.coll, filter: result.filter, at: result.at });
+            saveBlobAs(`${ns.coll}-schema.json`, new Blob([text], { type: "application/json" })).catch((error: unknown) => notifyError(error, { context: "export" }));
           }}
         >
           <DownloadIcon size={10} />

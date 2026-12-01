@@ -905,6 +905,8 @@ const REVIVE_LIMIT: Duration = Duration::from_secs(6);
 /// it get its answer rather than trying again themselves.
 const REVIVE_RETRY: Duration = Duration::from_secs(5);
 const CLOSE_LIMIT: Duration = Duration::from_secs(5);
+/// How long making a connection of its own (`connect_sibling`) may take.
+const SIBLING_LIMIT: Duration = Duration::from_secs(20);
 /// How long a statement gets, after Stop, for the server to act on the
 /// cancel before the engine drops the connection under it.
 const STOP_GRACE: Duration = Duration::from_secs(2);
@@ -1294,6 +1296,44 @@ impl Engine {
         if let Ok(mut recipe) = self.reconnect.lock() {
             *recipe = None;
         }
+    }
+
+    /// A connection of its own, made the way the one open now was (the same
+    /// engine and settings, with the database switched to since), through
+    /// `net`: work that runs beside the page's session (a long export read)
+    /// neither waits behind the page's statements nor holds them up. Its
+    /// statements go to this engine's console log. None for a file or the
+    /// demo, which have nothing to connect to again. The caller closes it.
+    pub async fn connect_sibling(
+        &self,
+        net: &NetRoute,
+    ) -> Result<Option<Arc<dyn Driver>>, EngineError> {
+        let recipe = self
+            .reconnect
+            .lock()
+            .ok()
+            .and_then(|recipe| recipe.as_ref().map(|r| (r.factory, r.config.clone())));
+        let Some((factory, config)) = recipe else {
+            return Ok(None);
+        };
+        tokio::time::timeout(
+            SIBLING_LIMIT,
+            factory.connect(&config, net, self.log.clone()),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(EngineError::Driver {
+                engine: &factory.descriptor().id,
+                code: None,
+                message: format!(
+                    "연결을 하나 더 열려 했지만 서버가 {}초 안에 답하지 않았습니다",
+                    SIBLING_LIMIT.as_secs()
+                ),
+                interrupted: false,
+                fields: Box::default(),
+            })
+        })
+        .map(Some)
     }
 
     async fn swap(&self, driver: Arc<dyn Driver>) -> Result<EngineMeta, EngineError> {
@@ -7279,5 +7319,33 @@ mod tests {
         assert!(matches!(err, EngineError::TxRolledBack(_)), "{err:?}");
         assert!(!engine.in_tx().await.unwrap());
         assert_ne!(backend_pid(&engine).await.unwrap(), pid);
+    }
+
+    // A sibling is a session of its own on the database the engine is on:
+    // what runs there neither waits behind the engine's statements nor
+    // shares its transaction. A file or the demo has none.
+    #[tokio::test]
+    async fn postgres_connect_sibling_opens_a_session_of_its_own() {
+        let Some(config) = pg_config() else {
+            return;
+        };
+        let engine = Engine::open_demo(1).unwrap();
+        assert!(engine
+            .connect_sibling(&NetRoute::Direct)
+            .await
+            .unwrap()
+            .is_none());
+        engine.swap_to_postgres(&config).await.unwrap();
+        let sibling = engine
+            .connect_sibling(&NetRoute::Direct)
+            .await
+            .unwrap()
+            .expect("a server connection connects again");
+        let who = "SELECT pg_backend_pid()::text, current_database()";
+        let ours = sibling.sql().unwrap().query(who, 1).await.unwrap();
+        let page = engine.query(who, 1).await.unwrap();
+        assert_ne!(ours.cell_string(0, 0), page.cell_string(0, 0));
+        assert_eq!(ours.cell_string(0, 1), page.cell_string(0, 1));
+        sibling.close().await;
     }
 }

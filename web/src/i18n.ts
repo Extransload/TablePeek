@@ -550,6 +550,9 @@ const EN: Record<string, string> = {
   "백업 (SQL 덤프)": "Backup (SQL dump)",
   "복원 (SQL 실행)": "Restore (run SQL)",
   "작업 큐": "Job queue",
+  "작업 큐에서 저장합니다": "Saving in the job queue",
+  "셀 값 저장": "Save cell value",
+  "키 내보내기": "Export key",
   "{count} 진행 중": "{count} running",
   "작업 로그": "Activity log",
   "쿼리 지표": "Query metrics",
@@ -1250,13 +1253,8 @@ const EN: Record<string, string> = {
   "생성: {time}": "Created: {time}",
   "{table}: 건너뜀 ({reason})": "{table}: skipped ({reason})",
   "구조를 불러오지 못했습니다": "Couldn't load the structure",
-  "{table} 건너뜀": "{table} skipped",
-  "백업 파일을 만들었습니다": "Backup file created",
   "백업에 실패했습니다": "Backup failed",
-  "백업을 중지했습니다": "Backup stopped",
   "테이블 구조를 읽는 중…": "Reading table structures…",
-  "내려받기를 기다리는 중…": "Waiting for the download to start…",
-  "테이블 {done} / {total} · {bytes}": "Tables {done} / {total} · {bytes}",
   "복원": "Restore",
   "{count}개 문장을 실행했습니다": "Ran {count} statements",
   "복원에 실패했습니다": "Restore failed",
@@ -1270,7 +1268,6 @@ const EN: Record<string, string> = {
   "SQL 파일": "SQL file",
   "파일 선택": "Choose file",
   "문장 단위로 나누어 순서대로 실행합니다. 실패 시 중단됩니다.": "Splits the file into statements and runs them in order. Stops at the first failure.",
-  "백업 다운로드": "Download backup",
   "복원 실행": "Run restore",
   "내보내기에 실패했습니다": "Export failed",
   "형식": "Format",
@@ -1665,11 +1662,22 @@ const EN: Record<string, string> = {
   "내보낼 항목을 고르세요": "Pick something to export",
   "목록을 불러오는 중…": "Loading the list…",
   "구조·DROP·데이터 중 하나 이상을 고르세요": "Pick at least one of Structure, Drop or Data",
-  "파일 이름": "File name",
   "파일 이름에 쓸 수 없는 문자가 있습니다": "The file name has characters a file can't use",
   "파일 이름을 입력하세요": "Enter a file name",
-  "브라우저는 폴더에 쓸 수 없어, 항목마다 파일 하나씩 담은 ZIP 하나로 내려받습니다":
-    "A browser can't write a folder, so this downloads one ZIP with a file per item",
+  "항목마다 파일 하나씩 담은 ZIP 하나로 저장합니다": "Saves one ZIP with a file per item",
+  "저장 위치": "Save to",
+  "저장 위치 선택": "Choose where to save",
+  "저장 위치를 불러오는 중…": "Loading the save location…",
+  "저장 위치를 고르지 못했습니다": "Couldn't choose a save location",
+  "변경…": "Change…",
+  "파일 덮어쓰기": "Replace file",
+  "이미 있는 파일입니다. 덮어쓸까요?": "The file already exists. Replace it?",
+  "덮어쓰기": "Replace",
+  "내보내기를 중지했습니다": "Export stopped",
+  "{count}행/초": "{count} rows/s",
+  "Finder에서 보기": "Show in Finder",
+  "폴더에서 보기": "Show in folder",
+  "백업 저장": "Save backup",
   "결과": "Results",
   "현재 결과": "Current result",
   "모든 탭 결과 ({count}개)": "All result tabs ({count})",
@@ -1677,14 +1685,16 @@ const EN: Record<string, string> = {
   "로드된 행": "Loaded rows",
   "모든 행 (필터·정렬 적용)": "All rows (with filters and sorting)",
   "모든 행 (SQL 다시 실행)": "All rows (run the SQL again)",
-  "필터·정렬을 적용해 키 순서로 나눠 읽으므로 행 수 제한이 없습니다":
-    "Reads the table in key order a page at a time, with filters and sorting, so there is no row limit",
-  "키가 없어 한 번에 최대 {count}행까지 읽습니다": "No key to page by, so one query reads up to {count} rows",
+  "필터·정렬을 적용한 모든 행을 서버가 파일에 바로 씁니다. 행 수 제한이 없습니다.":
+    "The server writes every row, with filters and sorting, straight to the file. There is no row limit.",
   "결과의 모든 행이 이미 로드되어 있습니다": "Every row of the result is already loaded",
-  "SQL을 다시 실행해 최대 {count}행까지 씁니다": "Runs the SQL again and writes up to {count} rows",
+  "SQL을 다시 실행해 모든 행을 서버가 파일에 바로 씁니다. 행 수 제한이 없습니다.":
+    "Runs the SQL again; the server writes every row straight to the file. There is no row limit.",
   "데이터를 바꾸는 문장은 다시 실행하지 않습니다": "A statement that changes data isn't run again",
-  "결과마다 SQL을 다시 실행해 최대 {count}행까지 씁니다. 데이터를 바꾸는 문장은 다시 실행하지 않고 로드된 행을 씁니다.":
-    "Runs each result's SQL again and writes up to {count} rows. A statement that changes data isn't run again; its loaded rows are written.",
+  "결과마다 SQL을 다시 실행해 모든 행을 서버가 파일에 바로 씁니다":
+    "Runs each result's SQL again; the server writes every row straight to the file",
+  "데이터를 바꾸는 문장이 있어 다시 실행하지 않고 로드된 행을 씁니다":
+    "A statement changes data, so nothing is run again and the loaded rows are written",
   "큰따옴표 (\")": "Double quote (\")",
   "작은따옴표 (')": "Single quote (')",
   "줄바꿈": "Line break",
@@ -1697,17 +1707,18 @@ const EN: Record<string, string> = {
   "행마다 필드 이름을 키로 하는 객체의 배열로 씁니다": "Writes an array with one object per row, keyed by field name",
   "항목마다 .xlsx 파일 하나를 씁니다. 시트 하나에 1,048,576행이 넘으면 다음 시트로 이어집니다.":
     "Writes one .xlsx file per item. Past 1,048,576 rows a sheet continues on the next one.",
+  "항목마다 시트 하나씩, .xlsx 파일 하나에 씁니다. 시트 하나에 1,048,576행이 넘으면 다음 시트로 이어집니다.":
+    "Writes one .xlsx file with a sheet per item. Past 1,048,576 rows a sheet continues on the next one.",
   "INSERT 대상 테이블": "INSERT into table",
   "항목마다 구조(CREATE), DROP, 데이터(INSERT)를 고릅니다. 모든 항목이 SQL 파일 하나에 들어갑니다.":
     "Pick Structure (CREATE), Drop and Data (INSERT) for each item. Every item goes into one SQL file.",
   "행을 INSERT 문으로 씁니다. 모든 결과가 SQL 파일 하나에 들어갑니다.":
     "Writes the rows as INSERT statements. Every result goes into one SQL file.",
-  "Gzip으로 압축 (.sql.gz)": "Compress with Gzip (.sql.gz)",
+  "Gzip으로 압축": "Compress with Gzip",
   "중지됨": "Stopped",
   "{label} 중지": "{label} stopped",
   "{item} · {count}행": "{item} · {count} rows",
   "내보내기를 마쳤습니다: {file}": "Export finished: {file}",
-  "{items}: 쿼리 한 번에 읽을 수 있는 {count}행까지만 내보냈습니다": "{items}: exported only the first {count} rows, one query's limit",
   "ZIP 파일에 넣을 수 있는 파일 수를 넘었습니다": "Too many files for one ZIP",
   "ZIP 파일이 4GB를 넘어 만들 수 없습니다": "The ZIP would be over 4 GB, which it can't hold",
   "Excel 시트에는 열을 {count}개까지 넣을 수 있습니다": "An Excel sheet holds at most {count} columns",
@@ -2300,7 +2311,6 @@ const EN: Record<string, string> = {
   "이 분석으로 $jsonSchema 검증 규칙 초안을 만들어 검증 탭에서 엽니다": "Draft a $jsonSchema validation rule from this analysis and open it in the Validation tab",
   "검증 규칙 초안": "Draft validation rule",
   "분석 결과를 JSON 파일로 저장": "Save the analysis as a JSON file",
-  "{name}을 저장했습니다": "Saved {name}",
   "JSON 내보내기": "Export JSON",
   "검증 규칙은 { … } 문서여야 합니다": "A validation rule must be a { … } document",
   "문서가 없어 초안을 만들 수 없습니다": "No documents to draft from",
@@ -2838,6 +2848,7 @@ const EN: Record<string, string> = {
   "Atlas 클러스터나 검색 프로세스(mongot)가 함께 도는 서버(예: Atlas 로컬 배포)에서 만들고 볼 수 있습니다.":
     "They can be made and listed on an Atlas cluster or a server running the search process (mongot), such as an Atlas local deployment.",
   "GridFS 버킷 {name}": "GridFS bucket {name}",
+  "GridFS 내려받기": "GridFS download",
   "drop·rename·dropDatabase·invalidate 등": "drop, rename, dropDatabase, invalidate, …",
   "search (전문 검색)": "search (full text)",
   "vectorSearch (벡터 검색)": "vectorSearch (vector)",
@@ -3068,9 +3079,7 @@ const EN: Record<string, string> = {
   "파일을 여기에 끌어다 놓거나 붙여 넣으세요": "Drop or paste a file here",
   "값으로 쓸 글자": "Text to store",
   "{count}바이트": "{count} bytes",
-  "{size}를 내려받았습니다": "Downloaded {size}",
   "값을 끝까지 받지 못했습니다": "The value didn't arrive whole",
-  "받는 중": "Receiving",
   "보내는 중": "Sending",
   // What the engines answer about a binary cell (crates/tablepeek-engine/src/cells.rs).
   "기본 키가 없어 행을 찾을 수 없습니다": "There is no primary key to find the row by",
@@ -3385,8 +3394,6 @@ const EN: Record<string, string> = {
   "데이터를 읽는 쿼리와 COUNT 끝에 {clause} 절을 붙입니다": "Adds {clause} to the end of the queries that read the data and the COUNT",
   "테이블 전체(모든 파티션)를 훑어 읽으므로 느리거나 시간 초과로 실패할 수 있습니다":
     "Scans the whole table (every partition): reads can be slow or time out",
-  "필터·정렬을 적용해 서버 페이지 단위로 나눠 읽으므로 행 수 제한이 없습니다":
-    "Reads with filters and sorting a server page at a time, so there is no row limit",
   // ---- end CassandraDataTab ----
   // ---- Cassandra far pages, counts in steps, counter increments (CassandraLimits) ----
   "더할 값…": "Add to Value…",

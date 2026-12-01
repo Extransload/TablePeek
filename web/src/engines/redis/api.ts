@@ -299,27 +299,3 @@ export async function slowlogReset(conn: string): Promise<void> {
 
 // ---- Export ----
 
-function fileNameOf(disposition: string | null): string | null {
-  if (disposition === null) {
-    return null;
-  }
-  const encoded = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition);
-  if (encoded !== null) {
-    try {
-      return decodeURIComponent(encoded[1].trim());
-    } catch {
-      return null;
-    }
-  }
-  return /filename\s*=\s*"?([^";]+)"?/i.exec(disposition)?.[1] ?? null;
-}
-
-// A key's whole value as a file (JSON with its type and expiry, or the value
-// as text), with the name the server gives it.
-export async function exportKey(conn: string, db: number, key: Bin, format: "json" | "text", signal?: AbortSignal): Promise<{ name: string | null; blob: Blob }> {
-  const response = await send(conn, "export", { db, key, format }, signal);
-  if (!response.ok) {
-    throw await failure(response);
-  }
-  return { name: fileNameOf(response.headers.get("content-disposition")), blob: await response.blob() };
-}

@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { writeClipboard } from "../clipboard";
 import { t, uiLocale } from "../i18n";
-import { downloadSql } from "../savedQueries";
+import { saveSqlFile } from "../savedQueries";
 import { store, type HistoryEntry } from "../store";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { confirmDialog } from "./ConfirmDialog";
-import { ErrorNotice } from "./ErrorNotice";
+import { ErrorNotice, notifyError } from "./ErrorNotice";
 import { PromptModal } from "./PromptModal";
 import { LoadingState } from "./Spinner";
 import { SqlText } from "./SqlText";
@@ -163,7 +163,7 @@ export function HistoryPane({ conn, version, active, onOpen, onRun, onInsert }: 
     return [
       { label: t("실행"), onSelect: () => onRun(entry.sql) },
       { label: t("복사"), onSelect: () => void writeClipboard(entry.sql, setError) },
-      { label: t("다른 이름으로 저장…"), onSelect: () => downloadSql("query", entry.sql) },
+      { label: t("다른 이름으로 저장…"), onSelect: () => void saveSqlFile("query", entry.sql).catch((error: unknown) => notifyError(error)) },
       { label: t("SQL 에디터에 넣기"), onSelect: () => onInsert(entry.sql) },
       { label: t("쿼리에 추가…"), separatorBefore: true, onSelect: () => setSaving(entry) },
       { label: t("삭제"), separatorBefore: true, danger: true, onSelect: () => void remove(entry) },

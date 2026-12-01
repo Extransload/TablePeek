@@ -7,21 +7,19 @@
 
 use std::sync::Arc;
 
-use axum::body::{Body, Bytes};
 use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tablepeek_engine::search::{
     self as facet, AliasInfo, AliasesRequest, AnalyzeRequest, ApiKeyRequest, BulkRequest,
     ByQueryRequest, ConsoleReply, ConsoleRequest, CountRequest, DeleteDocRequest, DocRef,
     ExplainDocRequest, IndexDocRequest, IndexRequest, PitCloseRequest, PitOpenRequest, Raw,
-    ReindexRequest, RequestClass, SearchExportRequest, SearchRequest, SecurityDeleteRequest,
-    SecurityKind, SecurityPutRequest, SqlCursorRequest, SqlRequest, SqlResult, SqlTranslateRequest,
+    ReindexRequest, RequestClass, SearchRequest, SecurityDeleteRequest, SecurityKind,
+    SecurityPutRequest, SqlCursorRequest, SqlRequest, SqlResult, SqlTranslateRequest,
     TaskCancelRequest, UpdateDocRequest, UserEnabledRequest, UserPasswordRequest, ValidateRequest,
 };
 use tablepeek_engine::EngineError;
@@ -81,7 +79,6 @@ pub fn routes() -> Router<AppState> {
             "/api/search/bulk",
             post(bulk).layer(DefaultBodyLimit::max(BULK_BODY_LIMIT)),
         )
-        .route("/api/search/export", post(export))
         .route("/api/search/stop", post(stop))
         .route("/api/search/security", get(security))
         .route("/api/search/security/list", get(security_list))
@@ -660,38 +657,6 @@ async fn bulk(
     search_call!(slot, Holder::Protected, |ops| ops.bulk(&params.bulk, body)).map(Json)
 }
 
-/// Streams the hits of a query as NDJSON: `{ _index, _id, _source }` a
-/// line, then `{"$end": {"count": n}}`; a failure midway ends it with
-/// `{"$error": {…}}` instead. The client cancels by going away: the
-/// stream is dropped, and the server's cursor is let go with it.
-async fn export(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(params): Query<ConnQuery>,
-    Json(req): Json<SearchExportRequest>,
-) -> ApiResult<Response> {
-    let slot = search_slot(&state, &headers, params.conn.as_deref()).await?;
-    let hits = search_beside!(slot, |ops| ops.export(&req))?;
-    let line = |value: &dyn std::fmt::Display| Bytes::from(format!("{value}\n"));
-    let lines = futures_util::stream::unfold(Some((hits, 0u64)), move |state| async move {
-        let (mut hits, count) = state?;
-        Some(match hits.next().await {
-            Some(Ok(hit)) => (line(&hit), Some((hits, count + 1))),
-            Some(Err(err)) => {
-                let (_, Json(error)) = engine_error(err);
-                (line(&json!({ "$error": error })), None)
-            }
-            None => (line(&json!({ "$end": { "count": count } })), None),
-        })
-    })
-    .map(Ok::<_, std::convert::Infallible>);
-    Ok((
-        [(header::CONTENT_TYPE, "application/x-ndjson")],
-        Body::from_stream(lines),
-    )
-        .into_response())
-}
-
 /// The page's Stop, beside the gate (the read it stops holds it): what the
 /// server still runs for the request stopped.
 async fn stop(
@@ -788,6 +753,8 @@ async fn create_api_key(
 mod tests {
     use super::*;
     use crate::{connect_with, store, Registry, SlotOrigin};
+    use futures_util::StreamExt;
+    use tablepeek_engine::search::SearchExportRequest;
     use tablepeek_engine::Engine;
     use tablepeek_types::ConnectRequest;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -1095,26 +1062,21 @@ mod tests {
             (summary["count"].as_u64(), summary["failed"].as_u64()),
             (Some(25), Some(0))
         );
-        let response = export(
-            State(state.clone()),
-            headers(),
-            conn(&id),
-            Json(
-                serde_json::from_str(&json!({ "index": scratch, "limit": 0 }).to_string()).unwrap(),
-            ),
-        )
-        .await
-        .unwrap();
-        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        // The export read (export_sources' `hits`) gives every document.
+        let req: SearchExportRequest =
+            serde_json::from_value(json!({ "index": scratch, "limit": 0 })).unwrap();
+        let hits: Vec<_> = slot
+            .engine
+            .search()
             .await
-            .unwrap();
-        let text = String::from_utf8(body.to_vec()).unwrap();
-        let lines: Vec<Value> = text
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(lines.len(), 26);
-        assert_eq!(lines[25], json!({ "$end": { "count": 25 } }));
+            .unwrap()
+            .ops()
+            .export(&req)
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        assert_eq!(hits.len(), 25);
         // A document's numbers cross the routes as written, both ways. The
         // index maps only `n`, so the server leaves the rest as sent.
         let exact = r#"{"n":7,"big":18446744073709551617123,"dec":1.10,"exp":1e400}"#;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { buildOrderBy, buildWhere, filteringClause, rowWindowSql } from "../dataQuery";
+import { buildOrderBy, buildWhere, filteringClause } from "../dataQuery";
 import {
   createTableSql,
   dependencyOrder,
@@ -12,9 +12,7 @@ import {
 import {
   csvHead,
   csvLines,
-  downloadBlob,
   escapeSqlIdentifier,
-  EXPORT_MAX_ROWS,
   EXPORT_MIME,
   exportBaseName,
   gzipBlob,
@@ -28,7 +26,6 @@ import {
   type CsvOptions,
   type ExportFormat,
 } from "../export";
-import { capabilitiesOf } from "../engines";
 import type { SqlDialect } from "../engines/sqlDialect";
 import { declaredAs } from "../grid/columns";
 import type { WindowedRowSource } from "../grid/windowSource";
@@ -40,6 +37,8 @@ import { classifyStatement } from "../sqlTools";
 import {
   store,
   type EngineMeta,
+  type ExportItemPlan,
+  type ExportPlan as ServerExportPlan,
   type GridResult,
   type NativeExportOptions,
   type TableDetail,
@@ -50,6 +49,7 @@ import { XlsxWriter } from "../xlsx";
 import { ZipWriter } from "../zip";
 import { ErrorNotice, notifyError } from "./ErrorNotice";
 import { SearchIcon } from "./icons";
+import { joinPath, SaveLocation, savePageFile, startServerExport, useSaveFolder } from "./SaveLocation";
 import { Select } from "./Select";
 
 export interface ExportResultEntry {
@@ -114,9 +114,7 @@ const FORMATS: { value: ExportFormat; label: string }[] = [
   { value: "xlsx", label: "Excel" },
 ];
 
-// Rows per page when a table is read in key order.
-const PAGE_SIZE = 5000;
-// Rows per step when reading a result the server already holds.
+// Rows per step when reading a result the page holds.
 const CHUNK = 1000;
 
 function errorOf(error: unknown, fallback: string): string {
@@ -141,14 +139,6 @@ function oneLine(text: string): string {
   return text.replace(/\s+/g, " ");
 }
 
-function keyColumns(detail: TableDetail): string[] {
-  const primary = detail.indexes.find((index) => index.primary);
-  if (primary && primary.columns.length > 0) {
-    return primary.columns;
-  }
-  return detail.columns.filter((column) => column.pk).map((column) => column.name);
-}
-
 // A result is run again only if running it can't change anything.
 function rerunnable(sql: string, dialect: SqlDialect): boolean {
   return classifyStatement(sql, dialect) === null;
@@ -158,21 +148,15 @@ function rerunnable(sql: string, dialect: SqlDialect): boolean {
 
 interface Feed {
   columns: string[];
-  // How many rows will come, when that is known before reading.
-  size: number | null;
-  // A single pass stopped at EXPORT_MAX_ROWS.
-  truncated: boolean;
   // The next rows, or null once there are none.
   next(): Promise<unknown[][] | null>;
-  close(): void;
 }
 
-function sourceFeed(source: WindowedRowSource, pick: number[] | null, close: () => void = () => {}): Feed {
+// Rows the page already holds (a result's loaded rows).
+function sourceFeed(source: WindowedRowSource, pick: number[] | null): Feed {
   let at = 0;
   return {
     columns: pick === null ? source.columns : pick.map((index) => source.columns[index]),
-    size: source.baseRowCount,
-    truncated: false,
     async next() {
       if (at >= source.baseRowCount) {
         return null;
@@ -181,114 +165,6 @@ function sourceFeed(source: WindowedRowSource, pick: number[] | null, close: () 
       at += CHUNK;
       return rows;
     },
-    close,
-  };
-}
-
-// One statement, read through in windows: what can't be paged in a stable
-// order (a view, a table with no key, any query) still reads consistently.
-async function singlePassFeed(conn: string, sql: string, pick: number[] | null, signal: AbortSignal): Promise<Feed> {
-  const detached = await store.runDetached(conn, sql, EXPORT_MAX_ROWS);
-  if (signal.aborted) {
-    detached.source.dispose();
-    signal.throwIfAborted();
-  }
-  return {
-    ...sourceFeed(detached.source, pick, () => detached.source.dispose()),
-    truncated: detached.meta.truncated,
-  };
-}
-
-async function fetchPage(
-  conn: string,
-  dialect: SqlDialect,
-  base: string,
-  order: string,
-  offset: number,
-  tail: string,
-): Promise<{ columns: string[]; rows: unknown[][] }> {
-  const sql = `${base} ${rowWindowSql(dialect, order, PAGE_SIZE, offset)}${tail}`;
-  const detached = await store.runDetached(conn, sql, PAGE_SIZE);
-  try {
-    return { columns: detached.meta.columns, rows: await readRows(detached.source, 0, PAGE_SIZE) };
-  } finally {
-    detached.source.dispose();
-  }
-}
-
-// A page at a time in key order, so no row is read twice or missed and the
-// table's size has no limit. `tail` follows the row window (CQL's ALLOW
-// FILTERING).
-async function pagedFeed(
-  conn: string,
-  dialect: SqlDialect,
-  base: string,
-  order: string,
-  tail: string,
-  signal: AbortSignal,
-): Promise<Feed> {
-  const first = await fetchPage(conn, dialect, base, order, 0, tail);
-  let pending: unknown[][] | null = first.rows;
-  let offset = first.rows.length;
-  return {
-    columns: first.columns,
-    size: null,
-    truncated: false,
-    async next() {
-      const rows = pending;
-      if (rows === null) {
-        return null;
-      }
-      if (rows.length < PAGE_SIZE) {
-        pending = null;
-        return rows.length > 0 ? rows : null;
-      }
-      signal.throwIfAborted();
-      const page = await fetchPage(conn, dialect, base, order, offset, tail);
-      offset += page.rows.length;
-      pending = page.rows;
-      return rows;
-    },
-    close() {},
-  };
-}
-
-// On an engine that pages by the server's token (cursor_paging): one
-// statement a page at a time, each read from where the one before stopped,
-// so no row is read twice or missed and the table's size has no limit.
-async function cursorFeed(conn: string, sql: string, signal: AbortSignal): Promise<Feed> {
-  const read = async (page: string | undefined) => {
-    const detached = await store.runDetached(conn, sql, PAGE_SIZE, page);
-    try {
-      return {
-        columns: detached.meta.columns,
-        rows: await readRows(detached.source, 0, PAGE_SIZE),
-        next: detached.meta.nextPage,
-      };
-    } finally {
-      detached.source.dispose();
-    }
-  };
-  const first = await read(undefined);
-  let pending: { rows: unknown[][]; next: string | undefined } | null = first;
-  return {
-    columns: first.columns,
-    size: null,
-    truncated: false,
-    async next() {
-      const page = pending;
-      if (page === null) {
-        return null;
-      }
-      if (page.next === undefined) {
-        pending = null;
-        return page.rows.length > 0 ? page.rows : null;
-      }
-      signal.throwIfAborted();
-      pending = await read(page.next);
-      return page.rows;
-    },
-    close() {},
   };
 }
 
@@ -298,65 +174,15 @@ function tableSelect(dialect: SqlDialect, item: Item, columns: string[] | null):
   return `SELECT ${list} FROM ${quoteIdentifier(item.name, dialect)}`;
 }
 
-function tableFeed(
-  conn: string,
-  dialect: SqlDialect,
-  item: Item,
-  detail: TableDetail | null,
-  columns: string[] | null,
-  cursor: boolean,
-  signal: AbortSignal,
-): Promise<Feed> {
-  const base = tableSelect(dialect, item, columns);
-  if (cursor) {
-    return cursorFeed(conn, base, signal);
-  }
-  const pk = detail === null || dialect.keyOrder === false ? [] : keyColumns(detail);
-  // A table without a declared key may still have an order of its own (SQLite's rowid).
-  const order =
-    pk.length > 0
-      ? pk.map((name) => escapeSqlIdentifier(name, dialect)).join(", ")
-      : detail !== null
-        ? dialect.implicitRowOrder
-        : null;
-  return order !== null ? pagedFeed(conn, dialect, base, order, "", signal) : singlePassFeed(conn, base, null, signal);
-}
-
-// Every row of a data tab under its filter and sort; the key breaks ties so
-// pages don't overlap. By the server's token (`cursor`) only the sorts order
-// the rows, and so does an engine whose key doesn't order them.
-function dataTabFeed(
-  conn: string,
-  dialect: SqlDialect,
-  tab: DataTab,
-  result: GridResult,
-  names: string[],
-  cursor: boolean,
-  signal: AbortSignal,
-): Promise<Feed> {
+// Every row of a data tab under its filter and sort, as one SELECT the
+// server reads through once.
+function dataTabSelect(dialect: SqlDialect, tab: DataTab, names: string[]): string {
   const where = buildWhere(tab.filter ?? null, dialect);
-  const base = `SELECT ${names.map((name) => escapeSqlIdentifier(name, dialect)).join(", ")} FROM ${quoteIdentifier(tab.table, dialect)}${
-    where === null ? "" : ` WHERE ${where}`
-  }`;
+  const order = buildOrderBy(tab.sorts ?? [], dialect);
   const clause = filteringClause(tab.filter ?? null, dialect);
-  const tail = clause === null ? "" : ` ${clause}`;
-  const sorts = tab.sorts ?? [];
-  const pk = cursor || dialect.keyOrder === false ? [] : (tab.pkColumns ?? tab.meta?.pk ?? result.meta.pk ?? []);
-  const sorted = new Set(sorts.map((sort) => sort.column));
-  const order = [
-    buildOrderBy(sorts, dialect),
-    ...pk.filter((name) => !sorted.has(name)).map((name) => escapeSqlIdentifier(name, dialect)),
-  ]
-    .filter((part): part is string => part !== null && part !== "")
-    .join(", ");
-  const sql = `${order === "" ? base : `${base} ORDER BY ${order}`}${tail}`;
-  if (cursor) {
-    return cursorFeed(conn, sql, signal);
-  }
-  if (pk.length > 0) {
-    return pagedFeed(conn, dialect, base, order, tail, signal);
-  }
-  return singlePassFeed(conn, sql, null, signal);
+  return `SELECT ${names.map((name) => escapeSqlIdentifier(name, dialect)).join(", ")} FROM ${quoteIdentifier(tab.table, dialect)}${
+    where === null ? "" : ` WHERE ${where}`
+  }${order === null || order === "" ? "" : ` ORDER BY ${order}`}${clause === null ? "" : ` ${clause}`}`;
 }
 
 // ── Writing files ────────────────────────────────────────────────────────
@@ -434,15 +260,14 @@ function fileWriter(
 
 // One item of an export: a table, a view or a result.
 interface Section {
-  // Its file's name inside a zip, without the extension.
+  // Its file's name inside a zip (without the extension) or its sheet's.
   name: string;
   // What INSERTs go into, and the SQL file's heading for it.
   table: string;
   expected: number;
-  numeric(columns: string[]): boolean[];
-  binary(columns: string[]): boolean[];
-  // Each column's declared type (null where the structure doesn't say).
-  declared(columns: string[]): (string | null)[];
+  // The source table's structure: which columns hold numbers, bytes, and
+  // their declared types.
+  detail: TableDetail | null;
   drop: string | null;
   // References dropped before any table is, where dropped tables form a cycle.
   unlink: string[];
@@ -452,32 +277,30 @@ interface Section {
   indexes: string[];
   // ALTER TABLE … ADD CONSTRAINT, written once every table holds its rows.
   foreignKeys: string[];
-  open(signal: AbortSignal): Promise<Feed>;
-  // The SELECT of the item's whole data, which the database writes as the
-  // file itself where its dialect offers that (SqlDialect.nativeExport);
-  // null: rows go through the page.
-  nativeSql: string | null;
+  // The SELECT the server reads the rows with, and the columns it names
+  // ([]: not known before the read). Null for rows the page holds.
+  select: string | null;
+  names: string[];
+  // Read on a session of the export's own (tables, data tabs); a query's
+  // SQL runs again on the page's own session.
+  ownSession: boolean;
+  // The database writes the file itself where its dialect offers that
+  // (SqlDialect.nativeExport) and the options allow it.
+  native: boolean;
+  // Rows only the page holds (loaded rows, a statement not run again).
+  held: { source: WindowedRowSource; pick: number[] | null } | null;
 }
 
-interface ExportPlan {
-  conn: string;
+interface ExportSetup {
   format: ExportFormat;
   // The engine's name, for the file's header, and its SQL.
   kind: string;
   dialect: SqlDialect;
   csv: CsvOptions;
+  // Csv, json or sql in one file.
   gzip: boolean;
-  base: string;
   // Tables' SQL: MySQL's foreign key checks go off while it runs.
   dump: boolean;
-  sections(signal: AbortSignal): Promise<Section[]>;
-}
-
-interface Outcome {
-  name: string;
-  blob: Blob;
-  // Items cut off at EXPORT_MAX_ROWS.
-  cut: string[];
 }
 
 function uniqueName(used: Set<string>, name: string, ext: string): string {
@@ -489,21 +312,123 @@ function uniqueName(used: Set<string>, name: string, ext: string): string {
   return candidate;
 }
 
-async function runExport(plan: ExportPlan, job: JobHandle): Promise<Outcome> {
+// An SQL file's text around the rows: `head`, each section's `before` and
+// `after`, then `tail`.
+interface SqlText {
+  head: string;
+  before: string[];
+  after: string[];
+  tail: string;
+}
+
+async function sqlText(setup: ExportSetup, sections: Section[]): Promise<SqlText> {
+  const dialect = setup.dialect;
+  // The file reads the same whatever the UI language, so exports compare.
+  let head = `-- TablePeek SQL export\n-- Engine: ${setup.kind}\n-- Created: ${new Date().toISOString()}\n\n`;
+  if (setup.dump && dialect.dumpBefore !== undefined) {
+    head += `${dialect.dumpBefore}\n\n`;
+  }
+  // Sections come parents first, so children (and views) are dropped before
+  // the tables they depend on. Oracle's conditional drops are PL/SQL blocks,
+  // which end with a "/" line rather than a ";".
+  for (const statement of sections.flatMap((section) => section.unlink)) {
+    head += `${scriptStatement(statement, dialect)}\n`;
+  }
+  const drops = sections.filter((section) => section.drop !== null).reverse();
+  for (const section of drops) {
+    head += `${scriptStatement(section.drop ?? "", dialect)}\n`;
+  }
+  if (drops.length > 0) {
+    head += "\n";
+  }
+  const before: string[] = [];
+  for (const section of sections) {
+    let text = `-- ${oneLine(section.table)}\n`;
+    if (section.structure !== null) {
+      for (const statement of await section.structure()) {
+        text += `${statement}\n`;
+      }
+    }
+    before.push(text);
+  }
+  const after = sections.map((section) => `${section.indexes.map((statement) => `${statement};\n`).join("")}\n`);
+  let tail = "";
+  const keys = sections.flatMap((section) => section.foreignKeys);
+  if (keys.length > 0) {
+    tail += `-- Foreign keys\n${keys.map((statement) => `${statement};\n`).join("")}\n`;
+  }
+  if (setup.dump && dialect.dumpAfter !== undefined) {
+    tail += `${dialect.dumpAfter}\n`;
+  }
+  return { head, before, after, tail };
+}
+
+// How the server names a section's columns, and which hold numbers or bytes.
+function columnSpecs(names: string[], detail: TableDetail | null, dialect: SqlDialect): ExportItemPlan["columns"] {
+  const numeric = declaredAs("number", names, detail, dialect);
+  const binary = declaredAs("binary", names, detail, dialect);
+  return names.map((name, index) => ({
+    name,
+    quoted: escapeSqlIdentifier(name, dialect),
+    numeric: numeric[index] === true,
+    binary: binary[index] === true,
+    declared: detail?.columns.find((column) => column.name === name)?.decl_type ?? null,
+  }));
+}
+
+// The export as the server writes it to `path`.
+function serverPlan(setup: ExportSetup, sections: Section[], sql: SqlText | null, path: string): ServerExportPlan {
+  const { format, dialect, csv } = setup;
+  const native = format === "sql" ? null : nativeOptions(format, csv);
+  const used = new Set<string>();
+  const items = sections.map(
+    (section, index): ExportItemPlan => ({
+      name: section.name,
+      entry: format === "xlsx" || format === "sql" ? section.name : uniqueName(used, safeFileName(section.name), format),
+      before: sql?.before[index] ?? "",
+      after: sql?.after[index] ?? "",
+      select: section.data ? section.select : null,
+      native: native !== null && section.native,
+      target: quoteIdentifier(section.table, dialect),
+      columns: columnSpecs(section.names, section.detail, dialect),
+      single_row: dialect.singleRowValues === true,
+      expected_rows: section.expected > 0 ? section.expected : null,
+      own_session: section.ownSession,
+    }),
+  );
+  return {
+    path,
+    overwrite: false,
+    format,
+    gzip: setup.gzip,
+    csv: {
+      header: csv.header,
+      bom: csv.bom,
+      delimiter: csv.delimiter ?? ",",
+      quote: csv.quote ?? '"',
+      line_break: csv.lineBreak ?? "\r\n",
+      decimal: csv.decimal ?? ".",
+      null_as_empty: csv.nullAsEmpty !== false,
+      line_break_as_space: csv.lineBreakAsSpace === true,
+    },
+    native: items.some((item) => item.native) ? native : null,
+    head: sql?.head ?? "",
+    tail: sql?.tail ?? "",
+    items,
+  };
+}
+
+// Writes rows only the page holds into one file, in the page.
+async function pageFile(setup: ExportSetup, sections: Section[], job: JobHandle): Promise<Blob> {
   const signal = job.signal;
-  const sections = await plan.sections(signal);
   const expected = sections.map((section) => Math.max(0, section.expected));
   const done = sections.map(() => 0);
-  const cut: string[] = [];
   function report(detail: string): void {
     const rows = done.reduce((sum, value) => sum + value, 0);
     const total = expected.reduce((sum, value, index) => sum + Math.max(value, done[index]), 0);
     job.update(rows, detail, total);
   }
   async function pump(index: number, feed: Feed, write: (rows: unknown[][]) => void): Promise<void> {
-    if (feed.size !== null) {
-      expected[index] = feed.size;
-    }
     for (;;) {
       signal.throwIfAborted();
       const rows = await feed.next();
@@ -514,101 +439,53 @@ async function runExport(plan: ExportPlan, job: JobHandle): Promise<Outcome> {
       done[index] += rows.length;
       report(t("{item} · {count}행", { item: sections[index].name, count: done[index].toLocaleString(uiLocale()) }));
     }
-    if (feed.truncated) {
-      cut.push(sections[index].name);
-    }
   }
+  const feedOf = (section: Section): Feed =>
+    section.held === null ? { columns: [], next: async () => null } : sourceFeed(section.held.source, section.held.pick);
 
-  if (plan.format === "sql") {
-    // The file reads the same whatever the UI language, so exports compare.
+  if (setup.format === "sql") {
+    const text = await sqlText(setup, sections);
     const out = new TextBlobBuilder();
-    out.push(`-- TablePeek SQL export\n-- Engine: ${plan.kind}\n-- Created: ${new Date().toISOString()}\n\n`);
-    if (plan.dump && plan.dialect.dumpBefore !== undefined) {
-      out.push(`${plan.dialect.dumpBefore}\n\n`);
-    }
-    // Sections come parents first, so children (and views) are dropped before
-    // the tables they depend on. Oracle's conditional drops are PL/SQL blocks,
-    // which end with a "/" line rather than a ";".
-    for (const statement of sections.flatMap((section) => section.unlink)) {
-      out.push(`${scriptStatement(statement, plan.dialect)}\n`);
-    }
-    const drops = sections.filter((section) => section.drop !== null).reverse();
-    for (const section of drops) {
-      out.push(`${scriptStatement(section.drop ?? "", plan.dialect)}\n`);
-    }
-    if (drops.length > 0) {
-      out.push("\n");
-    }
+    out.push(text.head);
     for (const [index, section] of sections.entries()) {
       signal.throwIfAborted();
       report(section.name);
-      out.push(`-- ${oneLine(section.table)}\n`);
-      if (section.structure !== null) {
-        for (const statement of await section.structure()) {
-          out.push(`${statement}\n`);
+      out.push(text.before[index]);
+      const feed = feedOf(section);
+      const binary = declaredAs("binary", feed.columns, section.detail, setup.dialect);
+      const declared = feed.columns.map(
+        (name) => section.detail?.columns.find((column) => column.name === name)?.decl_type ?? null,
+      );
+      await pump(index, feed, (rows) => {
+        if (rows.length > 0) {
+          out.push(`${toSqlInserts(section.table, feed.columns, rows, setup.dialect, binary, declared)}\n`);
         }
-      }
-      if (section.data) {
-        const feed = await section.open(signal);
-        try {
-          const binary = section.binary(feed.columns);
-          const declared = section.declared(feed.columns);
-          await pump(index, feed, (rows) => {
-            if (rows.length > 0) {
-              out.push(`${toSqlInserts(section.table, feed.columns, rows, plan.dialect, binary, declared)}\n`);
-            }
-          });
-          if (feed.truncated) {
-            out.push(`-- ${oneLine(section.table)}: cut off at ${EXPORT_MAX_ROWS} rows (one query's limit)\n`);
-          }
-        } finally {
-          feed.close();
-        }
-      }
-      for (const statement of section.indexes) {
-        out.push(`${statement};\n`);
-      }
-      out.push("\n");
+      });
+      out.push(text.after[index]);
     }
-    const keys = sections.flatMap((section) => section.foreignKeys);
-    if (keys.length > 0) {
-      out.push(`-- Foreign keys\n${keys.map((statement) => `${statement};\n`).join("")}\n`);
-    }
-    if (plan.dump && plan.dialect.dumpAfter !== undefined) {
-      out.push(`${plan.dialect.dumpAfter}\n`);
-    }
+    out.push(text.tail);
     const blob = out.blob(EXPORT_MIME.sql);
-    signal.throwIfAborted();
-    return plan.gzip
-      ? { name: `${plan.base}.sql.gz`, blob: await gzipBlob(blob), cut }
-      : { name: `${plan.base}.sql`, blob, cut };
+    return setup.gzip ? gzipBlob(blob) : blob;
   }
 
-  const format = plan.format;
-  // A browser can't write a folder: several files go into one zip instead.
+  const format = setup.format;
+  // Several files go into one zip.
   const zip = sections.length > 1 ? new ZipWriter() : null;
   const used = new Set<string>();
   let single: Blob = new Blob([]);
   for (const [index, section] of sections.entries()) {
     signal.throwIfAborted();
     report(section.name);
-    const native = section.nativeSql === null ? null : nativeOptions(format, plan.csv);
-    let blob: Blob;
-    if (section.nativeSql !== null && native !== null) {
-      blob = await store.exportNative(plan.conn, section.nativeSql, native, signal);
-      if (format === "csv" && plan.csv.bom) {
-        blob = new Blob(["\uFEFF", blob], { type: EXPORT_MIME.csv });
-      }
-    } else {
-      const feed = await section.open(signal);
-      try {
-        const writer = fileWriter(format, section.name, feed.columns, section.numeric(feed.columns), plan.csv);
-        await pump(index, feed, (rows) => writer.write(rows));
-        blob = await writer.end();
-      } finally {
-        feed.close();
-      }
-    }
+    const feed = feedOf(section);
+    const writer = fileWriter(
+      format,
+      section.name,
+      feed.columns,
+      declaredAs("number", feed.columns, section.detail, setup.dialect),
+      setup.csv,
+    );
+    await pump(index, feed, (rows) => writer.write(rows));
+    const blob = await writer.end();
     if (zip === null) {
       single = blob;
     } else {
@@ -616,9 +493,10 @@ async function runExport(plan: ExportPlan, job: JobHandle): Promise<Outcome> {
     }
   }
   signal.throwIfAborted();
-  return zip === null
-    ? { name: `${plan.base}.${format}`, blob: single, cut }
-    : { name: `${plan.base}.zip`, blob: zip.finish(), cut };
+  if (zip !== null) {
+    return zip.finish();
+  }
+  return setup.gzip ? gzipBlob(single) : single;
 }
 
 async function structureSql(conn: string, dialect: SqlDialect, item: Item, detail: TableDetail | null): Promise<string[]> {
@@ -665,76 +543,73 @@ async function detailOrNull(conn: string, table: string): Promise<TableDetail | 
   }
 }
 
-// The tables' sections; each one's structure (key, types, DDL) is read once
-// the job runs. For SQL, tables come parents first and views after them, and
-// a created table's indexes follow its rows and its foreign keys all the
-// rows: the servers' CREATE TABLE text carries neither, and this way
-// self-references and cycles load too.
-function tableSections(
+// The tables' sections, each with its structure (key, types, DDL). For SQL,
+// tables come parents first and views after them, and a created table's
+// indexes follow its rows and its foreign keys all the rows: the servers'
+// CREATE TABLE text carries neither, and this way self-references and
+// cycles load too.
+async function tableSections(
   conn: string,
   dialect: SqlDialect,
   format: ExportFormat,
   items: Item[],
   flags: ItemFlags[],
   columns: string[] | null,
-  cursor: boolean,
-): ExportPlan["sections"] {
+): Promise<Section[]> {
   const sql = format === "sql";
-  return async (signal) => {
-    const sections: Section[] = [];
-    const foreign = new Map<string, TableDetailForeignKey[]>();
-    for (const [index, item] of items.entries()) {
-      signal.throwIfAborted();
-      const flag = flags[index];
-      const detail = item.kind === "table" ? await detailOrNull(conn, item.name) : null;
-      const keys = detail?.foreign_keys ?? [];
-      foreign.set(item.name, keys);
-      sections.push({
-        name: item.name,
-        table: item.name,
-        expected: detail?.row_count_estimate ?? 0,
-        numeric: (names) => declaredAs("number", names, detail, dialect),
-        binary: (names) => declaredAs("binary", names, detail, dialect),
-        declared: (names) => names.map((name) => detail?.columns.find((column) => column.name === name)?.decl_type ?? null),
-        drop: sql && flag.drop ? dropIfExistsSql(dialect, item.name, item.kind) : null,
-        unlink: [],
-        structure: sql && flag.structure ? () => structureSql(conn, dialect, item, detail) : null,
-        data: !sql || flag.data,
-        indexes: sql && flag.structure && detail !== null ? dumpIndexSql(dialect, item.name, detail) : [],
-        foreignKeys:
-          sql && flag.structure && !dialect.keysInCreate ? keys.map((fk) => foreignKeySql(dialect, item.name, fk)) : [],
-        open: (sig) => tableFeed(conn, dialect, item, detail, columns, cursor, sig),
-        nativeSql: !sql && dialect.nativeExport === true ? tableSelect(dialect, item, columns) : null,
-      });
+  const sections: Section[] = [];
+  const foreign = new Map<string, TableDetailForeignKey[]>();
+  for (const [index, item] of items.entries()) {
+    const flag = flags[index];
+    const detail = item.kind === "table" ? await detailOrNull(conn, item.name) : null;
+    const keys = detail?.foreign_keys ?? [];
+    foreign.set(item.name, keys);
+    sections.push({
+      name: item.name,
+      table: item.name,
+      expected: detail?.row_count_estimate ?? 0,
+      detail,
+      drop: sql && flag.drop ? dropIfExistsSql(dialect, item.name, item.kind) : null,
+      unlink: [],
+      structure: sql && flag.structure ? () => structureSql(conn, dialect, item, detail) : null,
+      data: !sql || flag.data,
+      indexes: sql && flag.structure && detail !== null ? dumpIndexSql(dialect, item.name, detail) : [],
+      foreignKeys:
+        sql && flag.structure && !dialect.keysInCreate ? keys.map((fk) => foreignKeySql(dialect, item.name, fk)) : [],
+      select: tableSelect(dialect, item, columns),
+      names: columns ?? detail?.columns.map((column) => column.name) ?? [],
+      ownSession: true,
+      native: !sql && dialect.nativeExport === true,
+      held: null,
+    });
+  }
+  if (!sql) {
+    return sections;
+  }
+  const byName = new Map(sections.map((section) => [section.name, section]));
+  const parents = (name: string): string[] => (foreign.get(name) ?? []).map((fk) => fk.ref_table);
+  const dropped = new Set(sections.filter((section) => section.drop !== null).map((section) => section.name));
+  // Whether `to` is reachable from `from` through references among dropped tables.
+  const reaches = (from: string, to: string, seen = new Set<string>()): boolean => {
+    if (from === to) {
+      return true;
     }
-    if (!sql) {
-      return sections;
-    }
-    const byName = new Map(sections.map((section) => [section.name, section]));
-    const parents = (name: string): string[] => (foreign.get(name) ?? []).map((fk) => fk.ref_table);
-    const dropped = new Set(sections.filter((section) => section.drop !== null).map((section) => section.name));
-    // Whether `to` is reachable from `from` through references among dropped tables.
-    const reaches = (from: string, to: string, seen = new Set<string>()): boolean => {
-      if (from === to) {
-        return true;
-      }
-      seen.add(from);
-      return parents(from).some((next) => dropped.has(next) && !seen.has(next) && reaches(next, to, seen));
-    };
-    for (const section of sections) {
-      if (section.drop === null) {
-        continue;
-      }
-      section.unlink = (foreign.get(section.name) ?? []).flatMap((fk) => {
-        const closes = fk.ref_table !== section.name && dropped.has(fk.ref_table) && reaches(fk.ref_table, section.name);
-        const statement = closes ? dropForeignKeySql(dialect, section.name, fk) : null;
-        return statement === null ? [] : [statement];
-      });
-    }
-    const tables = items.filter((item) => item.kind === "table").map((item) => item.name);
-    const views = items.filter((item) => item.kind === "view").map((item) => item.name);
-    return [...dependencyOrder(tables, parents), ...views].map((name) => byName.get(name) as Section);
+    seen.add(from);
+    return parents(from).some((next) => dropped.has(next) && !seen.has(next) && reaches(next, to, seen));
   };
+  for (const section of sections) {
+    if (section.drop === null) {
+      continue;
+    }
+    section.unlink = (foreign.get(section.name) ?? []).flatMap((fk) => {
+      const closes = fk.ref_table !== section.name && dropped.has(fk.ref_table) && reaches(fk.ref_table, section.name);
+      const statement = closes ? dropForeignKeySql(dialect, section.name, fk) : null;
+      return statement === null ? [] : [statement];
+    });
+  }
+  const tables = items.filter((item) => item.kind === "table").map((item) => item.name);
+  const views = items.filter((item) => item.kind === "view").map((item) => item.name);
+  return [...dependencyOrder(tables, parents), ...views].map((name) => byName.get(name) as Section);
 }
 
 interface ResultPick {
@@ -745,59 +620,56 @@ interface ResultPick {
   table: string;
 }
 
-function resultSections(
+// The results' sections. `server`: the server reads every row again, a
+// data tab's under its filter and sort (`tab`) or a query's by running its
+// SQL again; otherwise the page writes the rows it holds.
+async function resultSections(
   conn: string,
   dialect: SqlDialect,
   entries: ResultPick[],
   tab: DataTab | null,
-  wantAll: boolean,
-  cursor: boolean,
-): ExportPlan["sections"] {
-  return async (signal) => {
-    const sections: Section[] = [];
-    for (const entry of entries) {
-      signal.throwIfAborted();
-      const source = entry.result.meta.sourceTable;
-      const detail = source === null ? null : await detailOrNull(conn, source);
-      const columns = entry.result.meta.columns;
-      // The columns that only tell rows apart (ClickHouse's _part) aren't data.
-      const identity = dialect.rowIdentity ?? [];
-      const pick =
-        entry.pick ??
-        (columns.some((name) => identity.includes(name))
-          ? columns.flatMap((name, index) => (identity.includes(name) ? [] : [index]))
-          : null);
-      const names = pick === null ? columns : pick.map((index) => columns[index]);
-      let open: (sig: AbortSignal) => Promise<Feed>;
-      let expected = entry.result.source.baseRowCount;
-      if (wantAll && tab !== null) {
-        open = (sig) => dataTabFeed(conn, dialect, tab, entry.result, names, cursor, sig);
-        expected = countFor(tab, dialect) ?? expected;
-      } else if (wantAll && entry.result.meta.truncated && rerunnable(entry.result.sql, dialect)) {
-        open = (sig) => singlePassFeed(conn, entry.result.sql, pick, sig);
-      } else {
-        // Every row already came back, or the statement changes data and isn't run again.
-        open = async () => sourceFeed(entry.result.source, pick);
-      }
-      sections.push({
-        name: entry.label,
-        table: entry.table,
-        expected,
-        numeric: (columns) => declaredAs("number", columns, detail, dialect),
-        binary: (columns) => declaredAs("binary", columns, detail, dialect),
-        declared: (columns) => columns.map((name) => detail?.columns.find((column) => column.name === name)?.decl_type ?? null),
-        drop: null,
-        unlink: [],
-        structure: null,
-        data: true,
-        indexes: [],
-        foreignKeys: [],
-        open,
-        nativeSql: null,
-      });
+  server: boolean,
+): Promise<Section[]> {
+  const sections: Section[] = [];
+  for (const entry of entries) {
+    const source = entry.result.meta.sourceTable;
+    const detail = source === null ? null : await detailOrNull(conn, source);
+    const columns = entry.result.meta.columns;
+    // The columns that only tell rows apart (ClickHouse's _part) aren't data.
+    const identity = dialect.rowIdentity ?? [];
+    const pick =
+      entry.pick ??
+      (columns.some((name) => identity.includes(name))
+        ? columns.flatMap((name, index) => (identity.includes(name) ? [] : [index]))
+        : null);
+    const names = pick === null ? columns : pick.map((index) => columns[index]);
+    let expected = entry.result.source.baseRowCount;
+    let select: string | null = null;
+    if (server && tab !== null) {
+      select = dataTabSelect(dialect, tab, names);
+      expected = countFor(tab, dialect) ?? expected;
+    } else if (server) {
+      select = entry.result.sql;
     }
-    return sections;
-  };
+    sections.push({
+      name: entry.label,
+      table: entry.table,
+      expected,
+      detail,
+      drop: null,
+      unlink: [],
+      structure: null,
+      data: true,
+      indexes: [],
+      foreignKeys: [],
+      select,
+      names,
+      ownSession: server && tab !== null,
+      native: false,
+      held: server ? null : { source: entry.result.source, pick },
+    });
+  }
+  return sections;
 }
 
 // ── The window ───────────────────────────────────────────────────────────
@@ -822,7 +694,10 @@ export function ExportModal({ target, meta, dialect, onClose, onRefreshSchema }:
   const [gzip, setGzip] = useState(false);
   // null: the suggested name, which follows what is picked.
   const [fileName, setFileName] = useState<string | null>(null);
+  const [folder, setFolder] = useSaveFolder();
   const [jobId, setJobId] = useState<string | null>(null);
+  // The export's plan is being laid out (structures read) and handed over.
+  const [starting, setStarting] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
@@ -853,7 +728,7 @@ export function ExportModal({ target, meta, dialect, onClose, onRefreshSchema }:
     return new Set(columns.flatMap((name, index) => (identity.includes(name) ? [index] : [])));
   });
 
-  const running = jobId !== null;
+  const running = jobId !== null || starting;
   const columnPick = target.mode === "tables" && target.columnPick;
   const pickedTable = target.mode === "tables" ? (target.picked[0] ?? null) : null;
 
@@ -957,21 +832,32 @@ export function ExportModal({ target, meta, dialect, onClose, onRefreshSchema }:
     return flags[item.name] ?? defaultFlags(item.kind);
   }
 
+  const dataTab = target.mode === "results" ? target.dataTab : null;
+  const current = target.mode === "results" ? target.result : null;
+  const currentRerun = current !== null && rerunnable(current.sql, dialect);
+  // A statement that changes data isn't run again, so rows past those loaded are out of reach.
+  const allDisabled = current !== null && dataTab === null && current.meta.truncated && !currentRerun;
+  // The server reads the rows and writes the file itself: tables, and every
+  // row of a data tab or of a query it may run again. Rows only the page
+  // holds are written here.
+  const server =
+    target.mode === "tables" ||
+    (scope === "all" &&
+      (every
+        ? results.every((entry) => rerunnable(entry.result.sql, dialect))
+        : dataTab !== null || (current !== null && current.meta.truncated && currentRerun)));
+
   const many = target.mode === "tables" ? chosen.length > 1 : every;
-  const extension = format === "sql" ? (gzip ? ".sql.gz" : ".sql") : many ? ".zip" : `.${format}`;
+  // Several CSV or JSON files go into one zip; the server writes several
+  // items as one workbook, a sheet each.
+  const zipped = many && (format === "csv" || format === "json" || (format === "xlsx" && !server));
+  const canGzip = format !== "xlsx" && !zipped;
+  const extension = zipped ? ".zip" : `.${format}${canGzip && gzip ? ".gz" : ""}`;
   const suggested =
     target.mode === "tables"
       ? exportBaseName(chosen.length === 1 ? chosen[0].name : databaseName(meta), opened)
       : exportBaseName(target.title, opened);
   const base = fileName ?? suggested;
-
-  const dataTab = target.mode === "results" ? target.dataTab : null;
-  const current = target.mode === "results" ? target.result : null;
-  const currentRerun = current !== null && rerunnable(current.sql, dialect);
-  // The engine pages by the server's token: tables and data tabs are read by it.
-  const cursor = capabilitiesOf(meta)?.cursor_paging === true;
-  // A statement that changes data isn't run again, so rows past those loaded are out of reach.
-  const allDisabled = current !== null && dataTab === null && current.meta.truncated && !currentRerun;
 
   let problem: string | null = null;
   if (target.mode === "tables") {
@@ -990,6 +876,8 @@ export function ExportModal({ target, meta, dialect, onClose, onRefreshSchema }:
     problem = t("파일 이름을 입력하세요");
   } else if (safeFileName(base) !== base.trim()) {
     problem = t("파일 이름에 쓸 수 없는 문자가 있습니다");
+  } else if (folder === null) {
+    problem = t("저장 위치를 불러오는 중…");
   }
 
   function toggleChecked(names: string[], on: boolean): void {
@@ -1033,76 +921,89 @@ export function ExportModal({ target, meta, dialect, onClose, onRefreshSchema }:
     return [{ label: target.title, result: target.result, pick, table: insertTable.trim() || "exported" }];
   }
 
-  function start(): void {
-    if (running || problem !== null) {
+  async function start(): Promise<void> {
+    if (running || problem !== null || folder === null) {
       return;
     }
     const conn = target.conn;
-    const name = base.trim();
-    const plan: ExportPlan = {
-      conn,
+    const path = joinPath(folder, `${base.trim()}${extension}`);
+    const setup: ExportSetup = {
       format,
       kind,
       dialect,
       csv,
-      gzip: format === "sql" && gzip,
-      base: name,
+      gzip: canGzip && gzip,
       dump: target.mode === "tables",
-      sections:
-        target.mode === "tables"
-          ? tableSections(
-              conn,
-              dialect,
-              format,
-              chosen,
-              chosen.map(flagsOf),
-              columnPick && fields !== null && pick !== null ? pick.map((index) => fields[index]) : null,
-              cursor,
-            )
-          : resultSections(conn, dialect, resultPicks(), every ? null : dataTab, scope === "all", cursor),
     };
-    const handle = startJob(t("내보내기"), `${name}${extension}`, 0, {
-      cancellable: true,
-      // A long read in flight stops too, rather than holding the connection.
-      onCancel: () => store.cancelJobStatement(conn),
-    });
-    setJobId(handle.id);
     setError(null);
-    void (async () => {
+    if (server) {
+      setStarting(true);
       try {
-        const outcome = await runExport(plan, handle);
-        handle.signal.throwIfAborted();
-        downloadBlob(outcome.name, outcome.blob);
-        handle.finish();
-        const note =
-          outcome.cut.length > 0
-            ? t("{items}: 쿼리 한 번에 읽을 수 있는 {count}행까지만 내보냈습니다", {
-                items: outcome.cut.join(", "),
-                count: EXPORT_MAX_ROWS.toLocaleString(uiLocale()),
-              })
-            : null;
-        if (mountedRef.current) {
-          if (note !== null) {
-            store.setInfo(note);
-          }
+        const sections =
+          target.mode === "tables"
+            ? await tableSections(
+                conn,
+                dialect,
+                format,
+                chosen,
+                chosen.map(flagsOf),
+                columnPick && fields !== null && pick !== null ? pick.map((index) => fields[index]) : null,
+              )
+            : await resultSections(conn, dialect, resultPicks(), every ? null : dataTab, true);
+        const sql = format === "sql" ? await sqlText(setup, sections) : null;
+        const id = await startServerExport(conn, serverPlan(setup, sections, sql, path), t("내보내기"));
+        // Followed in the jobs queue from here on.
+        if (id !== null && mountedRef.current) {
           onClose();
-        } else {
-          store.setInfo(note ?? t("내보내기를 마쳤습니다: {file}", { file: outcome.name }));
         }
       } catch (err) {
-        if (handle.signal.aborted) {
-          return;
-        }
         const message = errorOf(err, t("내보내기에 실패했습니다"));
-        handle.fail(message);
         if (mountedRef.current) {
           setError(message);
-          setJobId(null);
         } else {
           notifyError(message);
         }
+      } finally {
+        if (mountedRef.current) {
+          setStarting(false);
+        }
       }
-    })();
+      return;
+    }
+    const handle = startJob(t("내보내기"), `${base.trim()}${extension}`, 0, { cancellable: true });
+    setJobId(handle.id);
+    try {
+      const sections = await resultSections(conn, dialect, resultPicks(), null, false);
+      const blob = await pageFile(setup, sections, handle);
+      handle.signal.throwIfAborted();
+      const saved = await savePageFile(path, blob);
+      if (saved === null) {
+        // The user kept the file that was there.
+        cancelJob(handle.id);
+        if (mountedRef.current) {
+          setJobId(null);
+        }
+        return;
+      }
+      handle.finish(saved);
+      if (mountedRef.current) {
+        onClose();
+      } else {
+        store.setInfo(t("내보내기를 마쳤습니다: {file}", { file: saved }));
+      }
+    } catch (err) {
+      if (handle.signal.aborted) {
+        return;
+      }
+      const message = errorOf(err, t("내보내기에 실패했습니다"));
+      handle.fail(message);
+      if (mountedRef.current) {
+        setError(message);
+        setJobId(null);
+      } else {
+        notifyError(message);
+      }
+    }
   }
 
   function stop(): void {
@@ -1259,23 +1160,17 @@ export function ExportModal({ target, meta, dialect, onClose, onRefreshSchema }:
     const loadedLabel = dataTab
       ? t("현재 페이지 ({count}행)", { count: current.meta.rowCount.toLocaleString(uiLocale()) })
       : t("로드된 행 ({count}행)", { count: current.meta.rowCount.toLocaleString(uiLocale()) });
-    const hasKey =
-      dialect.keyOrder !== false && (dataTab?.pkColumns ?? dataTab?.meta?.pk ?? current.meta.pk ?? []).length > 0;
     let allHelp: string;
     if (every) {
-      allHelp = t("결과마다 SQL을 다시 실행해 최대 {count}행까지 씁니다. 데이터를 바꾸는 문장은 다시 실행하지 않고 로드된 행을 씁니다.", {
-        count: EXPORT_MAX_ROWS.toLocaleString(uiLocale()),
-      });
+      allHelp = server
+        ? t("결과마다 SQL을 다시 실행해 모든 행을 서버가 파일에 바로 씁니다")
+        : t("데이터를 바꾸는 문장이 있어 다시 실행하지 않고 로드된 행을 씁니다");
     } else if (dataTab !== null) {
-      allHelp = cursor
-        ? t("필터·정렬을 적용해 서버 페이지 단위로 나눠 읽으므로 행 수 제한이 없습니다")
-        : hasKey
-          ? t("필터·정렬을 적용해 키 순서로 나눠 읽으므로 행 수 제한이 없습니다")
-          : t("키가 없어 한 번에 최대 {count}행까지 읽습니다", { count: EXPORT_MAX_ROWS.toLocaleString(uiLocale()) });
+      allHelp = t("필터·정렬을 적용한 모든 행을 서버가 파일에 바로 씁니다. 행 수 제한이 없습니다.");
     } else if (!current.meta.truncated) {
       allHelp = t("결과의 모든 행이 이미 로드되어 있습니다");
     } else if (currentRerun) {
-      allHelp = t("SQL을 다시 실행해 최대 {count}행까지 씁니다", { count: EXPORT_MAX_ROWS.toLocaleString(uiLocale()) });
+      allHelp = t("SQL을 다시 실행해 모든 행을 서버가 파일에 바로 씁니다. 행 수 제한이 없습니다.");
     } else {
       allHelp = t("데이터를 바꾸는 문장은 다시 실행하지 않습니다");
     }
@@ -1335,6 +1230,13 @@ export function ExportModal({ target, meta, dialect, onClose, onRefreshSchema }:
   }
 
   function renderOptions() {
+    // Several files go into a zip, which compresses already.
+    const gzipRow = canGzip ? (
+      <label className="check-row">
+        <input type="checkbox" checked={gzip} disabled={running} onChange={(event) => setGzip(event.target.checked)} />
+        <span>{`${t("Gzip으로 압축")} (.${format}.gz)`}</span>
+      </label>
+    ) : null;
     if (format === "csv") {
       const set = (patch: Partial<CsvOptions>) => setCsv((prev) => ({ ...prev, ...patch }));
       return (
@@ -1422,17 +1324,25 @@ export function ExportModal({ target, meta, dialect, onClose, onRefreshSchema }:
               />
               <span>{t("UTF-8 BOM (Excel에서 한글이 깨지지 않게)")}</span>
             </label>
+            {gzipRow}
           </div>
         </div>
       );
     }
     if (format === "json") {
-      return <p className="helper">{t("행마다 필드 이름을 키로 하는 객체의 배열로 씁니다")}</p>;
+      return (
+        <div className="export-checks">
+          <p className="helper">{t("행마다 필드 이름을 키로 하는 객체의 배열로 씁니다")}</p>
+          {gzipRow}
+        </div>
+      );
     }
     if (format === "xlsx") {
       return (
         <p className="helper">
-          {t("항목마다 .xlsx 파일 하나를 씁니다. 시트 하나에 1,048,576행이 넘으면 다음 시트로 이어집니다.")}
+          {server
+            ? t("항목마다 시트 하나씩, .xlsx 파일 하나에 씁니다. 시트 하나에 1,048,576행이 넘으면 다음 시트로 이어집니다.")
+            : t("항목마다 .xlsx 파일 하나를 씁니다. 시트 하나에 1,048,576행이 넘으면 다음 시트로 이어집니다.")}
         </p>
       );
     }
@@ -1454,15 +1364,7 @@ export function ExportModal({ target, meta, dialect, onClose, onRefreshSchema }:
         ) : (
           <p className="helper">{t("행을 INSERT 문으로 씁니다. 모든 결과가 SQL 파일 하나에 들어갑니다.")}</p>
         )}
-        <label className="check-row">
-          <input
-            type="checkbox"
-            checked={gzip}
-            disabled={running}
-            onChange={(event) => setGzip(event.target.checked)}
-          />
-          <span>{t("Gzip으로 압축 (.sql.gz)")}</span>
-        </label>
+        {gzipRow}
       </div>
     );
   }
@@ -1532,21 +1434,15 @@ export function ExportModal({ target, meta, dialect, onClose, onRefreshSchema }:
           </div>
         </div>
         <div className="export-file">
-          <label className="field">
-            <span>{t("파일 이름")}</span>
-            <div className="export-file-name">
-              <input
-                value={base}
-                disabled={running}
-                spellCheck={false}
-                onChange={(event) => setFileName(event.target.value)}
-              />
-              <span className="export-file-ext mono">{extension}</span>
-            </div>
-          </label>
-          {many && format !== "sql" ? (
-            <p className="helper">{t("브라우저는 폴더에 쓸 수 없어, 항목마다 파일 하나씩 담은 ZIP 하나로 내려받습니다")}</p>
-          ) : null}
+          <SaveLocation
+            folder={folder}
+            name={base}
+            extension={extension}
+            disabled={running}
+            onFolder={setFolder}
+            onName={setFileName}
+          />
+          {zipped ? <p className="helper">{t("항목마다 파일 하나씩 담은 ZIP 하나로 저장합니다")}</p> : null}
           {progress !== null ? (
             <div className="export-progress">
               <div className="job-bar">
@@ -1591,7 +1487,7 @@ export function ExportModal({ target, meta, dialect, onClose, onRefreshSchema }:
               <button type="button" onClick={onClose}>
                 {t("닫기")}
               </button>
-              <button type="button" className="primary" disabled={problem !== null} onClick={start}>
+              <button type="button" className="primary" disabled={problem !== null} onClick={() => void start()}>
                 {t("내보내기")}
               </button>
             </>

@@ -9,12 +9,13 @@ import { createPortal } from "react-dom";
 import { writeClipboard } from "../../../clipboard";
 import { confirmDialog } from "../../../components/ConfirmDialog";
 import { notifyError } from "../../../components/ErrorNotice";
-import { downloadBlob, safeFileName } from "../../../export";
+import { safeFileName } from "../../../export";
+import { saveSourceAs } from "../../../components/SaveLocation";
 import { formatBytes } from "../../../format";
 import { t } from "../../../i18n";
 import type { SafeMode } from "../../../sqlTools";
 import { needsConfirm } from "../../elasticsearch/ui/common";
-import { edit, exportKey, KvError, type EditOp } from "../api";
+import { edit, KvError, type EditOp } from "../api";
 import { binText, consoleArg, type Bin } from "../bin";
 
 // A change to a key the rest of the workbench follows: the key list, the
@@ -216,9 +217,8 @@ export async function deleteKeys(host: RedisHost, db: number, keys: Bin[], ask =
 
 export async function downloadKey(host: RedisHost, db: number, key: Bin, format: "json" | "text"): Promise<void> {
   try {
-    const file = await exportKey(host.conn, db, key, format);
-    downloadBlob(file.name ?? `${safeFileName(binText(key))}.${format === "json" ? "json" : "txt"}`, file.blob);
-    host.notify(t("내보냈습니다"));
+    const name = `${safeFileName(binText(key))}.${format === "json" ? "json" : "txt"}`;
+    await saveSourceAs(host.conn, name, { kind: "key", request: { db, key, format } }, t("키 내보내기"));
   } catch (error) {
     notifyError(error, { context: "export" });
   }

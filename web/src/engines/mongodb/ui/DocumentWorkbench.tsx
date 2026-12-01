@@ -868,7 +868,6 @@ export function DocumentWorkbench({
               facts={facts}
               filterText={query.filter}
               active={sub === "schema"}
-              host={host}
               onFilter={(path, value) => run({ ...query, filter: withFilterValue(query.filter, path, value) })}
               onDraft={
                 readOnly
@@ -961,7 +960,6 @@ export function DocumentWorkbench({
         <ExportModal
           ns={ns}
           source={{ kind: "find", filter: appliedQuery.filter, projection: appliedQuery.projection, sort: appliedQuery.sort, skip: appliedQuery.skip, limit: appliedQuery.limit > 0 ? appliedQuery.limit : null, options: appliedQuery.options }}
-          notify={notify}
           onClose={() => setExportOpen(false)}
         />
       ) : null}

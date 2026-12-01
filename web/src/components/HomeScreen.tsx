@@ -16,7 +16,6 @@ import {
   CONNECTIONS_FILE_ACCEPT,
   CONNECTIONS_FILE_NAME,
   MAX_IMPORT_BYTES,
-  downloadText,
   exportRequest,
   importErrorText,
 } from "../connectionsFile";
@@ -28,6 +27,7 @@ import { ApiRequestError, store, type ConnSummary, type SavedConnection } from "
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { ErrorNotice } from "./ErrorNotice";
 import { ExportConnectionsModal } from "./ExportConnectionsModal";
+import { saveBlobAs } from "./SaveLocation";
 import { HomeConnectionList, type ListTarget, type RowAction } from "./HomeConnectionList";
 import { HomeBackdrop } from "./HomeBackdrop";
 import { HomeWelcome } from "./HomeWelcome";
@@ -255,7 +255,10 @@ export function HomeScreen({
       const result = await store.exportConnections(
         exportRequest(exporting.ids, metaById, exporting.groups, includePasswords, passphrase),
       );
-      downloadText(CONNECTIONS_FILE_NAME, result.file);
+      const saved = await saveBlobAs(CONNECTIONS_FILE_NAME, new Blob([result.file], { type: "application/octet-stream" }));
+      if (saved === null) {
+        return null;
+      }
       // Say plainly when "include passwords" found none to include.
       const text = !includePasswords
         ? t("연결 {count}개를 내보냈습니다", { count: result.count })

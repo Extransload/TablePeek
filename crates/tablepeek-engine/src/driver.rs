@@ -677,7 +677,7 @@ pub struct InsertFailure {
     pub details: Option<Value>,
 }
 
-/// What `/api/doc/export` reads: a find (filter, projection, sort, limit),
+/// What a MongoDB export reads (export_sources): a find (filter, projection, sort, limit),
 /// or the aggregation `pipeline` when there is one.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ExportRequest {

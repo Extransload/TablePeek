@@ -3,21 +3,22 @@
 // into NDJSON (sources, or with `_index`/`_id`), a JSON array, CSV (fields
 // picked from the mapping, nested ones as dotted paths, arrays as JSON) or
 // `_bulk` lines that import again. 덤프 is the `_bulk` file with the index's
-// definition in its head, which 가져오기 can make the index from. The file
-// is built as the stream arrives (in Blob parts) and saved when it ends;
-// 취소 closes the stream.
+// definition in its head, which 가져오기 can make the index from. The server
+// writes the file where the user picked (export_search.rs) as a job in the
+// queue; the dialog closes once it starts.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Select } from "../../../components/Select";
 import { Gauge } from "../../../components/Gauge";
 import { Spinner } from "../../../components/Spinner";
-import { TextBlobBuilder, downloadBlob, exportBaseName } from "../../../export";
-import { formatBytes } from "../../../format";
+import { joinPath, RAW_CSV, SaveLocation, startServerExport, useSaveFolder } from "../../../components/SaveLocation";
+import { exportBaseName } from "../../../export";
 import { t, uiLocale } from "../../../i18n";
+import type { ExportPlan } from "../../../store";
 import { AdminModal } from "../../mongodb/ui/AdminModal";
-import { count, definition, exportLines, isAbort, type ExportRequest } from "../api";
+import { count, definition, type ExportRequest } from "../api";
 import type { Json } from "../json";
-import { EXPORT_EXTENSION, EXPORT_MIME, dumpHead, exportWriter, type ExportFormat } from "../transfer";
+import { EXPORT_EXTENSION, dumpHead, type ExportFormat } from "../transfer";
 import { requestText, type SearchHost } from "./common";
 import { DialogFailure, RequestPreview, useIndexFields } from "./IndexDialogs";
 
@@ -39,15 +40,6 @@ const FORMATS: { value: ExportFormat; label: string }[] = [
   { value: "dump", label: "덤프 (인덱스 정의 + _bulk)" },
 ];
 
-interface Progress {
-  docs: number;
-  bytes: number;
-  state: "running" | "done" | "cancelled" | "error";
-  error: unknown;
-  // The server's count at the end, when it differs from what arrived.
-  sent: number | null;
-}
-
 export function ExportDialog(props: ExportDialogProps) {
   const { host, onClose } = props;
   // What to export is fixed when the dialog opens; callers may pass new
@@ -62,15 +54,16 @@ export function ExportDialog(props: ExportDialogProps) {
   const [extra, setExtra] = useState("");
   const [withId, setWithId] = useState(true);
   const [expected, setExpected] = useState<number | null>(null);
-  const [progress, setProgress] = useState<Progress | null>(null);
-  const controllerRef = useRef<AbortController | null>(null);
-  const running = progress?.state === "running";
+  const [gzip, setGzip] = useState(false);
+  const [folder, setFolder] = useSaveFolder();
+  const [name, setName] = useState(() => exportBaseName(index));
+  // Starting: the definition (덤프) is read and the job handed over.
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState<unknown>(null);
   const mapped = useIndexFields(host.conn, format === "csv" ? index : "");
   // Leaves of the mapping as `_source` holds them: no multi-fields, no
   // object containers (nested arrays are one JSON cell).
   const fields = useMemo(() => (format !== "csv" || mapped.fields === null ? null : mapped.fields.filter((f) => !f.multi && f.type !== "object").map((f) => f.path)), [format, mapped.fields]);
-
-  useEffect(() => () => controllerRef.current?.abort(), []);
 
   // Every field starts picked once the list arrives.
   useEffect(() => {
@@ -121,8 +114,15 @@ export function ExportDialog(props: ExportDialogProps) {
     return out;
   }, [fields, picked, extra]);
 
-  const fileName = `${exportBaseName(index)}.${EXPORT_EXTENSION[format]}`;
-  const problem = "error" in request ? request.error : format === "csv" && fields !== null && columns.length === 0 && !withId ? t("CSV에 쓸 필드를 하나 이상 고르세요") : null;
+  const extension = `.${EXPORT_EXTENSION[format]}${gzip ? ".gz" : ""}`;
+  const problem =
+    "error" in request
+      ? request.error
+      : format === "csv" && fields !== null && columns.length === 0 && !withId
+        ? t("CSV에 쓸 필드를 하나 이상 고르세요")
+        : name.trim() === ""
+          ? t("파일 이름을 입력하세요")
+          : null;
   let command: string | null = null;
   if (!("error" in request)) {
     const body: Record<string, Json> = { size: 1000 };
@@ -139,47 +139,51 @@ export function ExportDialog(props: ExportDialogProps) {
   }
 
   const run = async () => {
-    if (running || problem !== null || "error" in request || (format === "csv" && fields === null && mapped.error === null)) {
+    if (running || problem !== null || "error" in request || folder === null || (format === "csv" && fields === null && mapped.error === null)) {
       return;
     }
-    const controller = new AbortController();
-    controllerRef.current = controller;
-    const writer = exportWriter(format, columns, withId);
-    const out = new TextBlobBuilder();
-    let docs = 0;
-    let bytes = 0;
-    setProgress({ docs, bytes, state: "running", error: null, sent: null });
+    setRunning(true);
+    setError(null);
     try {
-      if (format === "dump") {
-        out.push(dumpHead(index, await definition(host.conn, index, controller.signal)));
+      const head = format === "dump" ? dumpHead(index, await definition(host.conn, index)) : "";
+      const file = `${name.trim()}${extension}`;
+      const plan: ExportPlan = {
+        path: joinPath(folder, file),
+        overwrite: false,
+        format: "raw",
+        gzip,
+        csv: RAW_CSV,
+        native: null,
+        head: "",
+        tail: "",
+        items: [
+          {
+            name: index,
+            entry: file,
+            before: "",
+            after: "",
+            select: null,
+            native: false,
+            target: "",
+            columns: [],
+            single_row: false,
+            expected_rows: total,
+            own_session: false,
+            source: { kind: "hits", request, file: { format, fields: format === "csv" ? columns : [], with_id: withId, head } },
+          },
+        ],
+      };
+      const id = await startServerExport(host.conn, plan, format === "dump" ? t("덤프") : t("내보내기"));
+      if (id !== null) {
+        onClose();
+        return;
       }
-      out.push(writer.start);
-      let sent: number | null = null;
-      for await (const item of exportLines(host.conn, request, controller.signal)) {
-        if ("end" in item) {
-          sent = item.end;
-          break;
-        }
-        out.push(writer.line(item.line));
-        docs++;
-        bytes = item.bytes;
-        if (docs % 1000 === 0) {
-          setProgress({ docs, bytes, state: "running", error: null, sent: null });
-        }
-      }
-      out.push(writer.end());
-      downloadBlob(fileName, out.blob(EXPORT_MIME[format]));
-      setProgress({ docs, bytes, state: "done", error: null, sent: sent !== null && sent !== docs ? sent : null });
-      host.notify(t("문서 {count}개를 내보냈습니다 — {file}", { count: docs.toLocaleString(uiLocale()), file: fileName }));
-    } catch (error) {
-      setProgress(isAbort(error) || controller.signal.aborted ? { docs, bytes, state: "cancelled", error: null, sent: null } : { docs, bytes, state: "error", error, sent: null });
-    } finally {
-      controllerRef.current = null;
+    } catch (err) {
+      setError(err);
     }
+    setRunning(false);
   };
 
-  const percent = progress === null || total === null || total === 0 ? null : Math.min(100, Math.round((progress.docs / total) * 100));
-  const finished = progress !== null && (progress.state === "done" || progress.state === "cancelled");
   const waitingFields = format === "csv" && fields === null && mapped.error === null;
 
   return (
@@ -191,24 +195,13 @@ export function ExportDialog(props: ExportDialogProps) {
       onClose={onClose}
       foot={
         <>
-          <span className="panel-dim mono">{fileName}</span>
           <span className="spacer" />
-          {running ? (
-            <button type="button" onClick={() => controllerRef.current?.abort()}>
-              {t("취소")}
-            </button>
-          ) : (
-            <button type="button" onClick={onClose}>
-              {finished ? t("닫기") : t("취소")}
-            </button>
-          )}
-          <button type="button" className="primary gauge-host" disabled={running || problem !== null || waitingFields} aria-busy={running} onClick={() => void run()}>
-            <Gauge
-              busy={running}
-              value={running && percent !== null ? percent / 100 : null}
-              outcome={progress?.state === "error" ? "error" : progress?.state === "cancelled" ? "cancel" : "ok"}
-            />
-            {finished ? t("다시 내려받기") : t("내려받기")}
+          <button type="button" disabled={running} onClick={onClose}>
+            {t("취소")}
+          </button>
+          <button type="button" className="primary gauge-host" disabled={running || problem !== null || waitingFields || folder === null} aria-busy={running} onClick={() => void run()}>
+            <Gauge busy={running} value={null} outcome={error !== null ? "error" : "ok"} />
+            {t("내보내기")}
           </button>
         </>
       }
@@ -290,22 +283,13 @@ export function ExportDialog(props: ExportDialogProps) {
       ) : null}
       <RequestPreview text={command} problem={problem} />
       <span className="panel-dim">{t("서버가 1,000건씩 끝까지 읽습니다 (PIT + search_after, 또는 scroll).")}</span>
-      {total !== null && progress === null ? <span className="panel-dim">{t("문서 {count}개를 내보냅니다", { count: total.toLocaleString(uiLocale()) })}</span> : null}
-      {progress !== null ? (
-        <div className="mg-transfer-progress" role="status">
-          <div className="job-bar">
-            <div className={`job-bar-fill${progress.state === "error" ? " error" : progress.state === "cancelled" ? " cancelled" : ""}`} style={{ width: `${progress.state === "done" ? 100 : (percent ?? 0)}%` }} />
-          </div>
-          <div className="mg-transfer-stats">
-            <span>{total !== null ? t("{done} / {total}개", { done: progress.docs.toLocaleString(uiLocale()), total: total.toLocaleString(uiLocale()) }) : t("{done}개", { done: progress.docs.toLocaleString(uiLocale()) })}</span>
-            <span className="panel-dim">{formatBytes(progress.bytes)}</span>
-            <span className="spacer" />
-            <span className="panel-dim">{progress.state === "running" ? (percent !== null ? `${percent}%` : "…") : progress.state === "done" ? t("저장했습니다") : progress.state === "cancelled" ? t("취소했습니다") : t("실패했습니다")}</span>
-          </div>
-          {progress.sent !== null ? <span className="panel-dim">{t("서버는 {sent}개라고 알렸지만 {done}개를 받았습니다", { sent: progress.sent.toLocaleString(uiLocale()), done: progress.docs.toLocaleString(uiLocale()) })}</span> : null}
-          <DialogFailure error={progress.error} context="export" />
-        </div>
-      ) : null}
+      {total !== null ? <span className="panel-dim">{t("문서 {count}개를 내보냅니다", { count: total.toLocaleString(uiLocale()) })}</span> : null}
+      <label className="check-row">
+        <input type="checkbox" checked={gzip} disabled={running} onChange={(event) => setGzip(event.target.checked)} />
+        <span>{`${t("Gzip으로 압축")} (.${EXPORT_EXTENSION[format]}.gz)`}</span>
+      </label>
+      <SaveLocation folder={folder} name={name} extension={extension} disabled={running} onFolder={setFolder} onName={setName} />
+      <DialogFailure error={error} context="export" />
     </AdminModal>
   );
 }

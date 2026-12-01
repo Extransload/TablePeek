@@ -557,7 +557,7 @@ pub struct SlowEntry {
     pub client_name: Option<String>,
 }
 
-/// `/api/kv/export`: a key's whole value as "json" (an object with the
+/// A key's export (export_sources): its whole value as "json" (an object with the
 /// key's type, expiry and value) or "text" (the value as a file: a
 /// string's bytes, one line per item otherwise).
 #[derive(Debug, Clone, Serialize, Deserialize)]

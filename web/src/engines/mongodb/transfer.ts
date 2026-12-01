@@ -9,15 +9,11 @@
 // from the first rows or chosen, and dotted headers (`address.city`) can
 // build nested documents.
 //
-// Writing: the server's export stream sends one canonical EJSON document per
-// line; JSON and NDJSON in canonical form pass those lines through as they
-// are, relaxed form and CSV convert each document. CSV flattens nested
-// documents to dotted paths and writes arrays as JSON text.
+// Exporting: the server writes the file (export_mongo.rs); the page only
+// samples the CSV field paths a file's columns are picked from.
 
 import { t } from "../../i18n";
-import { csvField } from "../../export";
 import { BsonDate, Decimal128, Double, Int32, Int64, ObjectId, fromEJSON, isDocument, parseJson, type BsonDocument, type BsonValue } from "./bson";
-import { ejsonText } from "./format";
 
 // ---- Reading files ----
 
@@ -540,23 +536,9 @@ export function csvDoc(columns: CsvColumn[], cells: string[], options: CsvOption
   return doc;
 }
 
-// ---- Writing files ----
+// ---- Export fields ----
 
 export type ExportFileFormat = "json" | "ndjson" | "csv";
-
-export const EXPORT_FILE_MIME: Record<ExportFileFormat, string> = {
-  json: "application/json;charset=utf-8",
-  ndjson: "application/x-ndjson;charset=utf-8",
-  csv: "text/csv;charset=utf-8",
-};
-
-// A file being written from the export stream's lines: `start` once, then
-// `line` for every canonical EJSON line, then `end`.
-export interface ExportWriter {
-  start: string;
-  line(raw: string): string;
-  end(): string;
-}
 
 // Dotted paths of a document's leaves in order: nested documents open into
 // their fields, arrays and every other value are one leaf.
@@ -581,72 +563,4 @@ export function samplePaths(docs: BsonDocument[]): string[] {
     }
   }
   return [...seen];
-}
-
-// The value at a dotted path, through documents only.
-function valueAt(doc: BsonDocument, path: string): BsonValue | undefined {
-  let at: BsonValue | undefined = doc;
-  for (const key of path.split(".")) {
-    if (!isDocument(at)) {
-      return undefined;
-    }
-    at = at.get(key);
-  }
-  return at;
-}
-
-// A CSV field's text: strings as they are, numbers as digits (Decimal128
-// exactly), dates as ISO, ObjectIds as hex; arrays, documents and the other
-// types as one line of relaxed Extended JSON.
-function csvText(v: BsonValue | undefined): string | null {
-  if (v === undefined || v === null) {
-    return null;
-  }
-  if (typeof v === "string") {
-    return v;
-  }
-  if (typeof v === "boolean") {
-    return String(v);
-  }
-  if (v instanceof Int32 || v instanceof Double) {
-    return String(v.value);
-  }
-  if (v instanceof Int64 || v instanceof Decimal128) {
-    return String(v.value);
-  }
-  if (v instanceof ObjectId) {
-    return v.hex;
-  }
-  if (v instanceof BsonDate) {
-    return v.iso() ?? String(v.ms);
-  }
-  return ejsonText(v, { relaxed: true, indent: 0 });
-}
-
-export function exportWriter(format: ExportFileFormat, relaxed: boolean, fields: string[]): ExportWriter {
-  const relax = (raw: string) => ejsonText(fromEJSON(parseJson(raw)), { relaxed: true, indent: 0 });
-  if (format === "csv") {
-    return {
-      start: `${fields.map((f) => csvField(f)).join(",")}\r\n`,
-      line(raw) {
-        const doc = fromEJSON(parseJson(raw));
-        const cells = fields.map((f) => csvField(isDocument(doc) ? csvText(valueAt(doc, f)) : null));
-        return `${cells.join(",")}\r\n`;
-      },
-      end: () => "",
-    };
-  }
-  if (format === "ndjson") {
-    return { start: "", line: (raw) => `${relaxed ? relax(raw) : raw}\n`, end: () => "" };
-  }
-  let first = true;
-  return {
-    start: "[",
-    line(raw) {
-      const lead = first ? "\n  " : ",\n  ";
-      first = false;
-      return lead + (relaxed ? relax(raw) : raw);
-    },
-    end: () => (first ? "]\n" : "\n]\n"),
-  };
 }

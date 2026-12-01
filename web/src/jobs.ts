@@ -17,6 +17,8 @@ export interface Job {
   cancellable: boolean;
   // What `done` and `total` count: steps, or bytes (a restore reading its file).
   unit: "steps" | "bytes";
+  // The file the job wrote, once done (an export): the queue offers to show it.
+  file?: string;
 }
 
 export interface JobHandle {
@@ -27,7 +29,7 @@ export interface JobHandle {
   // Past the point a stop could undo (an import's COMMIT): the queue stops
   // offering it, and a stop asked for now is ignored.
   setCancellable(cancellable: boolean): void;
-  finish(): void;
+  finish(file?: string): void;
   fail(message: string): void;
 }
 
@@ -119,7 +121,7 @@ export function startJob(label: string, detail: string, total: number, options: 
         emit();
       }
     },
-    finish() {
+    finish(file) {
       controllers.delete(id);
       cancelHooks.delete(id);
       if (
@@ -128,6 +130,7 @@ export function startJob(label: string, detail: string, total: number, options: 
           done: entry.total,
           status: "done",
           finishedAt: Date.now(),
+          ...(file === undefined ? {} : { file }),
         }))
       ) {
         addActivity("job", job.label, job.detail);

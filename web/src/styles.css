@@ -2603,12 +2603,10 @@ td.user-actions {
   font-weight: 600;
 }
 
+/* Its own line under the label, wrapping rather than cutting off the rate. */
 .job-detail {
   font-size: calc(11px * var(--ui-scale, 1));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 220px;
+  overflow-wrap: anywhere;
 }
 
 .job-status {
@@ -12567,6 +12565,17 @@ button.peek-toggle.on i {
 
 .export-file-name input {
   flex: 1;
+}
+
+/* The save folder gives way to the file name; its end stays in view. */
+.export-file-folder {
+  min-width: 0;
+  max-width: 50%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
 }
 
 .export-file-ext {

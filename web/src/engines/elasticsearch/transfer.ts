@@ -11,12 +11,9 @@
 // with the MongoDB reader (the same RFC 4180 rules), each column has a type
 // and dotted headers can make nested objects.
 //
-// Writing: the server's export stream sends `{ _index, _id, _source }` per
-// line; the writers here turn those into NDJSON (sources, or the lines as
-// they are), a JSON array, CSV (fields flattened to dotted paths, arrays and
-// objects as JSON text) or `_bulk` lines that import again.
+// Writing is the server's (export_search.rs); `EXPORT_EXTENSION` names the
+// file for each format.
 
-import { csvField } from "../../export";
 import { t } from "../../i18n";
 import { jsonKeys, parseJson, stringifyJson } from "../mongodb/bson";
 import { guessDelimiter } from "../mongodb/transfer";
@@ -778,19 +775,11 @@ export function csvDoc(columns: CsvColumn[], cells: string[], options: CsvOption
 
 // ---- Writing files ----
 
-// "ndjson": a source per line; "ndjson-meta": the export lines as they are
+// "ndjson": a source per line; "ndjson-meta": the hits as they are
 // (`{ _index, _id, _source }`); "json": an array of sources; "csv"; "bulk":
-// action and source lines; "dump": the definition, then "bulk".
+// action and source lines; "dump": the definition, then "bulk". The server
+// writes them (crates/tablepeek-server/src/export_search.rs).
 export type ExportFormat = "ndjson" | "ndjson-meta" | "json" | "csv" | "bulk" | "dump";
-
-export const EXPORT_MIME: Record<ExportFormat, string> = {
-  ndjson: "application/x-ndjson;charset=utf-8",
-  "ndjson-meta": "application/x-ndjson;charset=utf-8",
-  json: "application/json;charset=utf-8",
-  csv: "text/csv;charset=utf-8",
-  bulk: "application/x-ndjson;charset=utf-8",
-  dump: "application/x-ndjson;charset=utf-8",
-};
 
 export const EXPORT_EXTENSION: Record<ExportFormat, string> = {
   ndjson: "ndjson",
@@ -800,79 +789,3 @@ export const EXPORT_EXTENSION: Record<ExportFormat, string> = {
   bulk: "bulk.ndjson",
   dump: "dump.ndjson",
 };
-
-// A file being written from the export stream's lines: `start` once, then
-// `line` for every `{ _index, _id, _source }` line, then `end`.
-export interface ExportWriter {
-  start: string;
-  line(raw: string): string;
-  end(): string;
-}
-
-// A CSV field's text: strings as they are, numbers and booleans as written,
-// arrays and objects as one line of JSON.
-function csvText(v: unknown): string | null {
-  if (v === undefined || v === null) {
-    return null;
-  }
-  if (typeof v === "string") {
-    return v;
-  }
-  if (typeof v === "number" || typeof v === "boolean") {
-    return String(v);
-  }
-  return stringifyJson(v);
-}
-
-// `fields` (CSV): the dotted paths to write; `withId` puts `_id` first.
-export function exportWriter(format: ExportFormat, fields: string[], withId: boolean): ExportWriter {
-  const hit = (raw: string) => rec(parseJson(raw, { bigints: true }));
-  // A line's `_source` alone, on one line.
-  const source = (raw: string) => stringifyJson(hit(raw)._source ?? {});
-  if (format === "ndjson-meta") {
-    return { start: "", line: (raw) => `${raw}\n`, end: () => "" };
-  }
-  if (format === "ndjson") {
-    return { start: "", line: (raw) => `${source(raw)}\n`, end: () => "" };
-  }
-  if (format === "bulk" || format === "dump") {
-    return {
-      start: "",
-      line(raw) {
-        const h = hit(raw);
-        const meta: Record<string, unknown> = { _id: h._id };
-        if (typeof h._routing === "string") {
-          meta.routing = h._routing;
-        }
-        return `${stringifyJson({ index: meta })}\n${stringifyJson(h._source ?? {})}\n`;
-      },
-      end: () => "",
-    };
-  }
-  if (format === "csv") {
-    const columns = withId ? ["_id", ...fields] : fields;
-    return {
-      start: `${columns.map((f) => csvField(f)).join(",")}\r\n`,
-      line(raw) {
-        const h = hit(raw);
-        const doc = rec(h._source);
-        const cells = fields.map((f) => csvField(csvText(valueAt(doc, f))));
-        if (withId) {
-          cells.unshift(csvField(csvText(h._id)));
-        }
-        return `${cells.join(",")}\r\n`;
-      },
-      end: () => "",
-    };
-  }
-  let first = true;
-  return {
-    start: "[",
-    line(raw) {
-      const lead = first ? "\n  " : ",\n  ";
-      first = false;
-      return lead + source(raw);
-    },
-    end: () => (first ? "]\n" : "\n]\n"),
-  };
-}

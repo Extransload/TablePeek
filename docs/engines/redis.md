@@ -56,7 +56,6 @@ All routes take `?conn=<id>` and a JSON body, and answer JSON unless noted. Erro
 | `POST /api/kv/stop` | Stops the CLI command running now |
 | `POST /api/kv/info` | `INFO` (one section or all) in sections |
 | `POST /api/kv/slowlog`, `/api/kv/slowlog/reset` | `SLOWLOG GET n`, `SLOWLOG RESET` |
-| `POST /api/kv/export` | A key's whole value as a file, streamed (§7) |
 
 Only changes reach the connection's command log: the commands of `/api/kv/edit`, CLI commands, `SLOWLOG RESET` and `CLIENT KILL`, and of those the writes also go to History. The browser's reads (`databases`, `overview`, `scan`, `keys/meta`, `key`, `read`, `classify`, `info`, `slowlog`, `export`, and the checks an edit makes before it writes) are not logged, so the log shows what the user did rather than what the screen read.
 
@@ -109,7 +108,7 @@ A key whose type changed since it was read is refused rather than overwritten (`
 - Safe mode reads the server's class for the line. Writes are known from a list of commands and, for anything else (a module's command), from `COMMAND INFO` flags; an unknown command counts as a write. Dangerous lines need confirmation at safe mode 1 and up: `FLUSHALL`, `FLUSHDB`, `SHUTDOWN`, `SWAPDB`, `SAVE`, `REPLICAOF`, `FAILOVER`, `MIGRATE`, `CONFIG SET/RESETSTAT/REWRITE`, `CLIENT KILL/PAUSE`, `SCRIPT FLUSH/KILL`, `FUNCTION FLUSH/DELETE/RESTORE/KILL`, `ACL SETUSER/DELUSER/LOAD/SAVE`, `MODULE LOAD/UNLOAD`, cluster changes, `DEBUG`, a `DEL`/`UNLINK` of 10 keys or more, and `KEYS` on a database of more than 10,000 keys. The server refuses a dangerous line sent without `confirmed: true` whatever the page did.
 - The CLI never sends commands that would take its connection over or change who it is: `SUBSCRIBE` and the other subscription commands, `MONITOR`, `SYNC`/`PSYNC`, `QUIT`, `RESET`, `HELLO`, `AUTH`, `CLIENT REPLY`, `CLIENT TRACKING`.
 - Stop ends a blocking command (`BLPOP key 0`): the CLI's connection is dropped and the server is told `CLIENT KILL ID` for it; the next line opens a new one.
-- Export (from a key's menu in the list or the details pane) writes one key's value as JSON (`{"key", "type", "ttl_ms", "value"}`: a hash as an object, a list or set as an array, a sorted set as `[{member, score}]`, a stream as `[{id, fields}]`, a JSON document as itself, bytes that are not UTF-8 as `{"b64": …}`) or as text (a string's bytes; one line per item otherwise, `field<TAB>value` and `score<TAB>member`). The server reads it a page at a time (`GETRANGE` 1 MiB, `HSCAN`/`SSCAN`/`LRANGE`/`ZRANGE`/`XRANGE` 1,000 at a time) and streams it; a failure midway cuts the download off.
+- Export (from a key's menu in the list or the details pane) writes one key's value as JSON (`{"key", "type", "ttl_ms", "value"}`: a hash as an object, a list or set as an array, a sorted set as `[{member, score}]`, a stream as `[{id, fields}]`, a JSON document as itself, bytes that are not UTF-8 as `{"b64": …}`) or as text (a string's bytes; one line per item otherwise, `field<TAB>value` and `score<TAB>member`). The user picks where it goes in the system's save dialog; the server reads it a page at a time (`GETRANGE` 1 MiB, `HSCAN`/`SSCAN`/`LRANGE`/`ZRANGE`/`XRANGE` 1,000 at a time) and writes it there (`POST /api/export` with a `key` source) as a job in the queue; a failure or Stop removes the unfinished file.
 
 ## 8. Testing
 

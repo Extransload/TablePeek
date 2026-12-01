@@ -38,18 +38,6 @@ export function exportRequest(
   };
 }
 
-export function downloadText(filename: string, text: string): void {
-  const blob = new Blob([text], { type: "application/octet-stream" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
-}
-
 // The server reports import failures in Korean; put them in the page's language.
 // "N번째 연결: …" names the entry, and its reason may carry a parser detail.
 export function importErrorText(code: string | null, message: string): string {

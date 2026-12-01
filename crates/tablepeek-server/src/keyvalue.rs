@@ -10,25 +10,22 @@
 
 use std::sync::Arc;
 
-use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Json, Response};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Json;
 use axum::routing::post;
 use axum::Router;
-use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tablepeek_engine::keyvalue::{
-    CommandClass, ConsoleReply, ConsoleRequest, EditRequest, ExportRequest, KeyRef,
-    KeysMetaRequest, ReadRequest, ScanRequest,
+    CommandClass, ConsoleReply, ConsoleRequest, EditRequest, KeyRef, KeysMetaRequest, ReadRequest,
+    ScanRequest,
 };
 use tablepeek_engine::EngineError;
 use tablepeek_types::ApiError;
 
 use super::{
-    attachment, authorized, engine_error, slot_for, unauthorized, AppState, ConnQuery, ConnSlot,
-    InflightGuard,
+    authorized, engine_error, slot_for, unauthorized, AppState, ConnQuery, ConnSlot, InflightGuard,
 };
 
 type ApiResult<T> = Result<T, (StatusCode, Json<ApiError>)>;
@@ -48,7 +45,6 @@ pub fn routes() -> Router<AppState> {
         .route("/api/kv/info", post(info))
         .route("/api/kv/slowlog", post(slowlog))
         .route("/api/kv/slowlog/reset", post(slowlog_reset))
-        .route("/api/kv/export", post(export))
 }
 
 /// Runs `$body` with the slot's key-value operations as `$ops`.
@@ -236,79 +232,13 @@ async fn slowlog_reset(
     kv_call!(slot, |ops| ops.slowlog_reset()).map(|()| Json(json!({})))
 }
 
-/// A key's whole value as a file. A failure midway cuts the response off,
-/// so a part is never taken for the whole.
-async fn export(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(params): Query<ConnQuery>,
-    Json(req): Json<ExportRequest>,
-) -> ApiResult<Response> {
-    let slot = kv_slot(&state, &headers, params.conn.as_deref()).await?;
-    let stream = kv_call!(slot, |ops| ops.export(&req))?;
-    let bytes = stream.map(|chunk| {
-        chunk
-            .map(Bytes::from)
-            .map_err(|err| std::io::Error::other(err.to_string()))
-    });
-    let mut response = Body::from_stream(bytes).into_response();
-    let reply = response.headers_mut();
-    let json = req.format == "json";
-    reply.insert(
-        header::CONTENT_TYPE,
-        header::HeaderValue::from_static(if json {
-            "application/json"
-        } else {
-            "application/octet-stream"
-        }),
-    );
-    let name = format!(
-        "{}.{}",
-        file_stem(&req.key.lossy()),
-        if json { "json" } else { "txt" }
-    );
-    if let Ok(disposition) = header::HeaderValue::from_str(&attachment(&name)) {
-        reply.insert(header::CONTENT_DISPOSITION, disposition);
-    }
-    Ok(response)
-}
-
-/// A key as a file name: characters file systems refuse become `_`.
-fn file_stem(key: &str) -> String {
-    let stem: String = key
-        .chars()
-        .map(|ch| {
-            if ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-            {
-                '_'
-            } else {
-                ch
-            }
-        })
-        .take(120)
-        .collect();
-    if stem.trim().is_empty() {
-        "key".into()
-    } else {
-        stem
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{connect_with, store, Registry, SlotOrigin};
-    use axum::body::to_bytes;
     use tablepeek_engine::Engine;
     use tablepeek_types::ConnectRequest;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-
-    #[test]
-    fn key_names_become_safe_file_names() {
-        assert_eq!(file_stem("user:1:profile"), "user_1_profile");
-        assert_eq!(file_stem(""), "key");
-        assert_eq!(file_stem("a/b\\c"), "a_b_c");
-    }
 
     fn state(name: &str) -> (AppState, std::path::PathBuf) {
         let dir =
@@ -606,23 +536,6 @@ mod tests {
         let _ = slowlog(State(state.clone()), headers(), conn(&id), None)
             .await
             .unwrap();
-
-        let response = export(
-            State(state.clone()),
-            headers(),
-            conn(&id),
-            call(json!({ "db": 0, "key": "tp:route:h", "format": "json" })),
-        )
-        .await
-        .unwrap();
-        assert!(response.headers()[header::CONTENT_DISPOSITION]
-            .to_str()
-            .unwrap()
-            .contains("tp_route_h.json"));
-        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
-        let exported: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(exported["value"], json!({ "a": "1" }));
-        assert!(exported["ttl_ms"].as_i64().unwrap() > 0);
 
         // The sessions route ends a client by its CLIENT ID.
         let Json(reply) = console(

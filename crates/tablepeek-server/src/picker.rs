@@ -1,7 +1,8 @@
-//! The operating system's own open-file dialog. The server listens on
-//! loopback only, so the browser asking runs on this machine and the dialog
-//! shows on the same screen: an `NSOpenPanel` on macOS, a WinForms
-//! `OpenFileDialog` on Windows, zenity or kdialog elsewhere.
+//! The operating system's own open-file and save-file dialogs. The server
+//! listens on loopback only, so the browser asking runs on this machine and
+//! the dialog shows on the same screen: `NSOpenPanel`/`NSSavePanel` on macOS,
+//! WinForms `OpenFileDialog`/`SaveFileDialog` on Windows, zenity or kdialog
+//! elsewhere.
 
 use std::path::{Path, PathBuf};
 #[cfg(not(target_os = "macos"))]
@@ -32,8 +33,32 @@ pub enum PickError {
     Failed(String),
 }
 
+/// What the save dialog starts with.
+pub struct SaveRequest {
+    pub title: String,
+    /// Folder to open in; ignored unless it is an existing directory.
+    pub dir: Option<PathBuf>,
+    /// Suggested file name.
+    pub name: String,
+    /// Extensions (without the dot) the saved file keeps.
+    pub extensions: Vec<String>,
+}
+
 // Held while a dialog is up: one at a time.
 static PICKING: Mutex<()> = Mutex::new(());
+
+fn picking() -> Result<std::sync::MutexGuard<'static, ()>, PickError> {
+    match PICKING.try_lock() {
+        Ok(guard) => Ok(guard),
+        Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+        Err(TryLockError::WouldBlock) => Err(PickError::Busy),
+    }
+}
+
+// Spliced into filter strings: plain extensions only.
+fn plain_extension(ext: &&str) -> bool {
+    !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric())
+}
 
 /// Blocks until the dialog closes: `Some(path)` for a picked file, `None` on
 /// cancel. `shown` runs once the dialog is on screen (on Linux, once it has
@@ -42,19 +67,14 @@ pub fn pick_file(
     request: &PickRequest,
     shown: &mut dyn FnMut(),
 ) -> Result<Option<String>, PickError> {
-    let _picking = match PICKING.try_lock() {
-        Ok(guard) => guard,
-        Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(TryLockError::WouldBlock) => return Err(PickError::Busy),
-    };
+    let _picking = picking()?;
     let dir = request.dir.as_deref().filter(|dir| dir.is_dir());
     let extensions: Vec<&str> = request
         .filter
         .iter()
         .flat_map(|filter| filter.extensions.iter())
         .map(String::as_str)
-        // Spliced into a filter string: plain extensions only.
-        .filter(|ext| !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+        .filter(plain_extension)
         .collect();
     let filter_name = request
         .filter
@@ -68,6 +88,24 @@ pub fn pick_file(
         request.hidden,
         shown,
     )
+}
+
+/// The save dialog: blocks until it closes with `Some(path)` for the chosen
+/// file (the dialog has asked about replacing an existing one), `None` on
+/// cancel. `shown` runs as in `pick_file`.
+pub fn pick_save(
+    request: &SaveRequest,
+    shown: &mut dyn FnMut(),
+) -> Result<Option<String>, PickError> {
+    let _picking = picking()?;
+    let dir = request.dir.as_deref().filter(|dir| dir.is_dir());
+    let extensions: Vec<&str> = request
+        .extensions
+        .iter()
+        .map(String::as_str)
+        .filter(plain_extension)
+        .collect();
+    platform_save(&request.title, dir, &request.name, &extensions, shown)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -106,11 +144,32 @@ fn platform_pick(
     )
 }
 
+#[cfg(target_os = "macos")]
+fn platform_save(
+    title: &str,
+    dir: Option<&Path>,
+    name: &str,
+    extensions: &[&str],
+    shown: &mut dyn FnMut(),
+) -> Result<Option<String>, PickError> {
+    mac::pick(
+        &serde_json::json!({
+            "save": true,
+            "title": title,
+            "name": name,
+            "extensions": extensions,
+            "dir": dir.map(|dir| dir.to_string_lossy()),
+        }),
+        shown,
+    )
+}
+
 /// One long-lived `osascript` (JavaScript for Automation), started by the
 /// first pick, that keeps AppKit and an open panel loaded: its first panel
 /// takes about a second, the ones after a tenth of that. Per request (one
-/// JSON line on stdin) it writes `{"shown": true}` once the panel is up, then
-/// `{"path": …}` (null when cancelled) or `{"error": …}`.
+/// JSON line on stdin, `"save": true` for a save panel) it writes
+/// `{"shown": true}` once the panel is up, then `{"path": …}` (null when
+/// cancelled) or `{"error": …}`.
 #[cfg(target_os = "macos")]
 mod mac {
     use std::io::{BufRead, BufReader, Write};
@@ -134,14 +193,7 @@ var output = $.NSFileHandle.fileHandleWithStandardOutput;
 function reply(value) {
   output.writeData($(JSON.stringify(value) + "\n").dataUsingEncoding($.NSUTF8StringEncoding));
 }
-function pick(request) {
-  var panel = $.NSOpenPanel.openPanel;
-  panel.message = request.title;
-  panel.canChooseFiles = true;
-  panel.canChooseDirectories = false;
-  panel.allowsMultipleSelection = false;
-  panel.showsHiddenFiles = request.hidden;
-  if (request.extensions.length > 0) panel.allowedFileTypes = $(request.extensions);
+function run(panel, request) {
   if (request.dir !== null) panel.directoryURL = $.NSURL.fileURLWithPath(request.dir);
   panel.level = $.NSModalPanelWindowLevel;
   app.activateIgnoringOtherApps(true);
@@ -150,6 +202,27 @@ function pick(request) {
   $.NSRunLoop.currentRunLoop.addTimerForMode(shown, $.NSModalPanelRunLoopMode);
   if (panel.runModal != $.NSModalResponseOK || panel.URL.isNil()) return null;
   return ObjC.unwrap(panel.URL.path);
+}
+function pick(request) {
+  var panel = $.NSOpenPanel.openPanel;
+  panel.message = request.title;
+  panel.canChooseFiles = true;
+  panel.canChooseDirectories = false;
+  panel.allowsMultipleSelection = false;
+  panel.showsHiddenFiles = request.hidden;
+  if (request.extensions.length > 0) panel.allowedFileTypes = $(request.extensions);
+  return run(panel, request);
+}
+// The panel asks before replacing an existing file; allowed types keep the
+// name's extension.
+function save(request) {
+  var panel = $.NSSavePanel.savePanel;
+  panel.message = request.title;
+  panel.canCreateDirectories = true;
+  panel.extensionHidden = false;
+  panel.nameFieldStringValue = request.name;
+  if (request.extensions.length > 0) panel.allowedFileTypes = $(request.extensions);
+  return run(panel, request);
 }
 var pending = "";
 $.NSNotificationCenter.defaultCenter.addObserverForNameObjectQueueUsingBlock(
@@ -162,7 +235,10 @@ $.NSNotificationCenter.defaultCenter.addObserverForNameObjectQueueUsingBlock(
     while ((newline = pending.indexOf("\n")) >= 0) {
       var line = pending.slice(0, newline);
       pending = pending.slice(newline + 1);
-      try { reply({ path: pick(JSON.parse(line)) }); } catch (error) { reply({ error: String(error) }); }
+      try {
+        var request = JSON.parse(line);
+        reply({ path: request.save ? save(request) : pick(request) });
+      } catch (error) { reply({ error: String(error) }); }
     }
     input.readInBackgroundAndNotify;
   });
@@ -266,8 +342,6 @@ fn platform_pick(
     _hidden: bool,
     shown: &mut dyn FnMut(),
 ) -> Result<Option<String>, PickError> {
-    use std::io::{BufRead, BufReader, Read};
-
     // "shown" goes out once the dialog is built (loading the assembly is the
     // slow part), then the picked path, or nothing on cancel.
     const SCRIPT: &str = r#"
@@ -290,15 +364,84 @@ if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [C
         // `|` separates a WinForms filter's fields, so it can't be in the label.
         format!("{} ({patterns})|{patterns}", filter_name.replace('|', " "))
     };
-    // The values travel in the environment, never inside the script.
+    powershell_dialog(
+        SCRIPT,
+        &[
+            ("TABLEPEEK_PICK_TITLE", title.as_ref()),
+            ("TABLEPEEK_PICK_FILTER", filter.as_ref()),
+            (
+                "TABLEPEEK_PICK_DIR",
+                dir.map(|dir| dir.as_os_str()).unwrap_or_default(),
+            ),
+        ],
+        shown,
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn platform_save(
+    title: &str,
+    dir: Option<&Path>,
+    name: &str,
+    extensions: &[&str],
+    shown: &mut dyn FnMut(),
+) -> Result<Option<String>, PickError> {
+    // Same shape as the open dialog's script; the dialog asks before
+    // replacing an existing file and adds the first extension when missing.
+    const SCRIPT: &str = r#"
+Add-Type -AssemblyName System.Windows.Forms
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$dialog = New-Object System.Windows.Forms.SaveFileDialog
+$dialog.Title = $env:TABLEPEEK_PICK_TITLE
+$dialog.OverwritePrompt = $true
+$dialog.AddExtension = $true
+$dialog.FileName = $env:TABLEPEEK_PICK_NAME
+if ($env:TABLEPEEK_PICK_FILTER) { $dialog.Filter = $env:TABLEPEEK_PICK_FILTER }
+if ($env:TABLEPEEK_PICK_EXT) { $dialog.DefaultExt = $env:TABLEPEEK_PICK_EXT }
+if ($env:TABLEPEEK_PICK_DIR) { $dialog.InitialDirectory = $env:TABLEPEEK_PICK_DIR }
+$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true }
+[Console]::Out.WriteLine('shown')
+[Console]::Out.Flush()
+if ($dialog.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($dialog.FileName) }
+"#;
+    // One filter per extension, labelled by the extension itself.
+    let filter: Vec<String> = extensions
+        .iter()
+        .map(|ext| format!("{} (*.{ext})|*.{ext}", ext.to_uppercase()))
+        .collect();
+    let filter = filter.join("|");
+    powershell_dialog(
+        SCRIPT,
+        &[
+            ("TABLEPEEK_PICK_TITLE", title.as_ref()),
+            ("TABLEPEEK_PICK_NAME", name.as_ref()),
+            ("TABLEPEEK_PICK_FILTER", filter.as_ref()),
+            (
+                "TABLEPEEK_PICK_EXT",
+                extensions.first().copied().unwrap_or_default().as_ref(),
+            ),
+            (
+                "TABLEPEEK_PICK_DIR",
+                dir.map(|dir| dir.as_os_str()).unwrap_or_default(),
+            ),
+        ],
+        shown,
+    )
+}
+
+// Runs a WinForms dialog script: it writes "shown", then the path (nothing on
+// cancel). The values travel in the environment, never inside the script.
+#[cfg(target_os = "windows")]
+fn powershell_dialog(
+    script: &str,
+    env: &[(&str, &std::ffi::OsStr)],
+    shown: &mut dyn FnMut(),
+) -> Result<Option<String>, PickError> {
+    use std::io::{BufRead, BufReader, Read};
+
     let mut child = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", SCRIPT])
-        .env("TABLEPEEK_PICK_TITLE", title)
-        .env("TABLEPEEK_PICK_FILTER", filter)
-        .env(
-            "TABLEPEEK_PICK_DIR",
-            dir.map(|dir| dir.as_os_str()).unwrap_or_default(),
-        )
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
+        .envs(env.iter().copied())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -365,7 +508,52 @@ fn platform_pick(
         kdialog.arg(format!("{patterns}|{filter_name}"));
     }
 
-    for mut command in [zenity, kdialog] {
+    run_first([zenity, kdialog], shown)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn platform_save(
+    title: &str,
+    dir: Option<&Path>,
+    name: &str,
+    extensions: &[&str],
+    shown: &mut dyn FnMut(),
+) -> Result<Option<String>, PickError> {
+    if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+        return Err(PickError::Unavailable);
+    }
+    // Both take the start folder and suggested name as one path.
+    let start = dir.unwrap_or_else(|| Path::new(".")).join(name);
+    let patterns: Vec<String> = extensions.iter().map(|ext| format!("*.{ext}")).collect();
+    let patterns = patterns.join(" ");
+
+    let mut zenity = Command::new("zenity");
+    zenity.args([
+        "--file-selection",
+        "--save",
+        "--confirm-overwrite",
+        "--title",
+        title,
+    ]);
+    zenity.arg("--filename").arg(&start);
+    if !patterns.is_empty() {
+        zenity.arg("--file-filter").arg(&patterns);
+    }
+
+    let mut kdialog = Command::new("kdialog");
+    kdialog.args(["--title", title, "--getsavefilename"]);
+    kdialog.arg(&start);
+    if !patterns.is_empty() {
+        kdialog.arg(&patterns);
+    }
+
+    run_first([zenity, kdialog], shown)
+}
+
+// Runs the first of the dialogs that is installed.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn run_first(commands: [Command; 2], shown: &mut dyn FnMut()) -> Result<Option<String>, PickError> {
+    for mut command in commands {
         let child = match command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

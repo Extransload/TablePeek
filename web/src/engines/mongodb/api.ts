@@ -395,13 +395,9 @@ export type ExportRequest = (
   | { pipeline: BsonDocument[] }
 ) & { options?: QueryOptions };
 
-// Streams `POST /api/doc/export`: `onLine` gets each document's canonical
-// EJSON line as the server wrote it (writers that keep canonical form pass
-// it through unparsed). Resolves with the server's count from the closing
-// `{"$end": { count }}` line; a `{"$error": …}` line or a stream that stops
-// before `$end` rejects. Aborting `signal` closes the connection, which
-// ends the server's cursor.
-export async function exportDocs(ns: Namespace, request: ExportRequest, onLine: (line: string) => void, signal?: AbortSignal): Promise<number> {
+// The request a server export job reads the documents with (the plan's
+// `docs` source): the find or pipeline as canonical Extended JSON.
+export function exportRequestBody(ns: Namespace, request: ExportRequest): Record<string, unknown> {
   const body: Record<string, unknown> = { db: ns.db, coll: ns.coll, ...optionsBody(request.options) };
   if ("pipeline" in request) {
     body.pipeline = request.pipeline.map(toEJSON);
@@ -411,70 +407,7 @@ export async function exportDocs(ns: Namespace, request: ExportRequest, onLine: 
     body.sort = ejsonDoc(request.sort);
     body.limit = request.limit ?? undefined;
   }
-  let response: Response;
-  try {
-    response = await fetch(`/api/doc/export?${new URLSearchParams({ conn: ns.conn })}`, {
-      method: "POST",
-      signal,
-      headers: { "content-type": "application/json", "x-tablepeek-token": store.token() },
-      body: stringifyJson(body),
-    });
-  } catch (error) {
-    if (isAbort(error)) {
-      throw error;
-    }
-    store.serverUnreachable();
-    throw new MongoError("network", t("서버에 연결할 수 없습니다"));
-  }
-  if (!response.ok || response.body === null) {
-    throw responseError(response.status, await response.text().then(parseJson).catch(() => null));
-  }
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let rest = "";
-  // The closing line's count; a `$error` line throws. Null for a document.
-  const closing = (line: string): number | null => {
-    if (!line.startsWith('{"$end"') && !line.startsWith('{"$error"')) {
-      return null;
-    }
-    const d = plain(parseJson(line));
-    const end = d.get("$end");
-    const error = d.get("$error");
-    if (isDocument(end)) {
-      return toNumber(end.get("count"));
-    }
-    if (isDocument(error)) {
-      throw new MongoError(String(error.get("code") ?? "mongodb_error"), String(error.get("message") ?? ""), toEJSON(error) as MongoErrorFields);
-    }
-    return null;
-  };
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    rest += value;
-    let from = 0;
-    for (let nl = rest.indexOf("\n"); nl !== -1; nl = rest.indexOf("\n", from)) {
-      const line = rest.slice(from, nl).trim();
-      from = nl + 1;
-      if (line === "") {
-        continue;
-      }
-      const end = closing(line);
-      if (end !== null) {
-        void reader.cancel().catch(() => undefined);
-        return end;
-      }
-      onLine(line);
-    }
-    rest = rest.slice(from);
-  }
-  const last = rest.trim();
-  const end = last === "" ? null : closing(last);
-  if (end !== null) {
-    return end;
-  }
-  throw new MongoError("mongodb_error", t("내보내기가 끝나기 전에 연결이 끊겼습니다"));
+  return body;
 }
 
 // `create` options: capped, timeseries, viewOn + pipeline, collation,
@@ -720,12 +653,6 @@ export async function gridFsFiles(conn: string, db: string, bucket: string, args
   const d = plain(await call(conn, "POST", "gridfs/files", {}, { db, bucket, filter: toEJSON(args.filter), sort: ejsonDoc(args.sort), skip: args.skip || undefined, limit: args.limit }, signal));
   const files = d.get("files");
   return Array.isArray(files) ? files.filter(isDocument) : [];
-}
-
-// A link the browser downloads the file from by itself (this route takes
-// the token in the query), so the page never holds the file.
-export function gridFsDownloadUrl(conn: string, db: string, bucket: string, id: BsonValue): string {
-  return `/api/doc/gridfs/download?${new URLSearchParams({ conn, db, bucket, id: stringifyJson(toEJSON(id)), token: store.token() })}`;
 }
 
 // Sends `file` as the request body; the server stores it chunk by chunk as

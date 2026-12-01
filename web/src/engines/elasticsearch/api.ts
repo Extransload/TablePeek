@@ -884,6 +884,8 @@ export async function bulk(conn: string, ndjson: string, opts: { index?: string;
   };
 }
 
+// An export's search (export_sources' `hits` request): the server reads it
+// whole, 1,000 at a time.
 export interface ExportRequest {
   index: string;
   query?: Json;
@@ -892,50 +894,3 @@ export interface ExportRequest {
   limit?: number;
 }
 
-// The export stream's lines: `{ _index, _id, _source }` text as sent, until
-// the end marker (its count) or a failure (thrown).
-export async function* exportLines(conn: string, req: ExportRequest, signal?: AbortSignal): AsyncGenerator<{ line: string; bytes: number } | { end: number }> {
-  const response = await send(conn, "POST", "export", {}, stringifyJson(req), "application/json", signal);
-  if (!response.ok || response.body === null) {
-    let json: unknown = null;
-    try {
-      json = parseJson(await response.text());
-    } catch {
-      json = null;
-    }
-    throw failure(response.status, json);
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let bytes = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (value !== undefined) {
-      bytes += value.byteLength;
-      buffer += decoder.decode(value, { stream: true });
-    }
-    let cut = buffer.indexOf("\n");
-    while (cut >= 0) {
-      const line = buffer.slice(0, cut).trim();
-      buffer = buffer.slice(cut + 1);
-      cut = buffer.indexOf("\n");
-      if (line === "") {
-        continue;
-      }
-      if (line.startsWith('{"$end"')) {
-        yield { end: num(rec(rec(JSON.parse(line)).$end).count) ?? 0 };
-        return;
-      }
-      if (line.startsWith('{"$error"')) {
-        const e = rec(rec(JSON.parse(line)).$error);
-        throw new SearchError(str(e.code) || "export_failed", str(e.message));
-      }
-      yield { line, bytes };
-    }
-    if (done) {
-      break;
-    }
-  }
-  throw new SearchError("export_cut", t("내보내기 스트림이 끝 표시 없이 끊겼습니다"));
-}

@@ -669,6 +669,6 @@ export function DocAdminDialogs({ conn, request, safeMode, notify, onEffect, onC
     case "import":
       return <ImportModal conn={conn} db={request.db} coll={request.coll} notify={notify} onImported={(coll) => onEffect({ kind: "imported", db: request.db, coll })} onClose={onClose} />;
     case "export":
-      return <ExportModal ns={{ conn, db: request.db, coll: request.coll }} source={{ kind: "find", filter: new Map(), projection: null, sort: null, limit: null }} notify={notify} onClose={onClose} />;
+      return <ExportModal ns={{ conn, db: request.db, coll: request.coll }} source={{ kind: "find", filter: new Map(), projection: null, sort: null, limit: null }} onClose={onClose} />;
   }
 }

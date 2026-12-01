@@ -1,3 +1,4 @@
+import { saveBlobAs } from "./components/SaveLocation";
 import * as uiState from "./persist";
 import type { Favorite } from "./store";
 
@@ -39,15 +40,9 @@ export function sortQueries(queries: Favorite[], sort: QuerySort): Favorite[] {
   });
 }
 
-// Saves `sql` as a .sql file through the browser's download.
-export function downloadSql(name: string, sql: string): void {
+// Saves `sql` as a .sql file where the user picks.
+export async function saveSqlFile(name: string, sql: string): Promise<void> {
   const safe = name.replace(/[\\/:*?"<>|\s]+/g, "_").replace(/^_+|_+$/g, "") || "query";
-  const url = URL.createObjectURL(new Blob([sql.endsWith("\n") ? sql : `${sql}\n`], { type: "application/sql" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = safe.toLowerCase().endsWith(".sql") ? safe : `${safe}.sql`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const file = safe.toLowerCase().endsWith(".sql") ? safe : `${safe}.sql`;
+  await saveBlobAs(file, new Blob([sql.endsWith("\n") ? sql : `${sql}\n`], { type: "application/sql" }));
 }

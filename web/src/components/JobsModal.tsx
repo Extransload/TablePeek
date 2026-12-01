@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { formatBytes } from "../format";
 import { t, uiLocale } from "../i18n";
 import { cancelJob, clearFinishedJobs, subscribeJobs, type Job } from "../jobs";
+import { store } from "../store";
 import { ErrorNotice } from "./ErrorNotice";
 import { StopIcon } from "./icons";
 
@@ -21,6 +22,9 @@ function formatWhen(time: number): string {
   const pad = (value: number): string => (value < 10 ? `0${value}` : String(value));
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
+
+// What the system's file manager is called where the page runs.
+const revealLabel = /Mac/.test(navigator.platform) ? "Finder에서 보기" : "폴더에서 보기";
 
 export function JobsModal({ onClose }: JobsModalProps) {
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -57,7 +61,6 @@ export function JobsModal({ onClose }: JobsModalProps) {
               <div className="job-row" key={job.id}>
                 <div className="job-line">
                   <span className="job-label">{job.label}</span>
-                  <span className="job-detail dim">{job.detail}</span>
                   <span className="spacer" />
                   <span
                     className={
@@ -83,6 +86,7 @@ export function JobsModal({ onClose }: JobsModalProps) {
                     </button>
                   ) : null}
                 </div>
+                {job.detail ? <div className="job-detail dim">{job.detail}</div> : null}
                 <div className="job-bar">
                   <div
                     className={`job-bar-fill${job.status === "error" ? " error" : job.status === "cancelled" ? " cancelled" : ""}`}
@@ -100,6 +104,18 @@ export function JobsModal({ onClose }: JobsModalProps) {
                       ? t("진행 중…")
                       : ""}
                 </div>
+                {job.file !== undefined ? (
+                  <div className="job-meta job-file">
+                    <span className="dim" title={job.file}>
+                      {job.file}
+                    </span>
+                    {job.status === "done" ? (
+                      <button type="button" className="link-button" onClick={() => void store.revealFile(job.file ?? "")}>
+                        {t(revealLabel)}
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
                 {job.error ? <ErrorNotice error={job.error} variant="compact" /> : null}
               </div>
             ))

@@ -32,11 +32,15 @@ pub mod ai;
 mod background;
 mod chatgpt;
 pub mod cursors;
+mod export_file;
+mod export_job;
+mod export_mongo;
+mod export_search;
+mod export_sources;
 mod keyvalue;
 pub mod launch;
 pub mod picker;
 mod search;
-mod sql_dump;
 mod sql_literal;
 mod sql_restore;
 mod sql_split;
@@ -196,8 +200,8 @@ pub struct ConnSlot {
     job_tx: std::sync::Mutex<Option<std::time::Instant>>,
     /// A document store's cursors the page keeps open between requests.
     pub cursors: cursors::CursorTable,
-    /// SQL backups planned or running on this connection.
-    dumps: sql_dump::Dumps,
+    /// Exports writing files on this connection, running or lately ended.
+    exports: export_job::Exports,
     /// SQL restores running on this connection.
     restores: sql_restore::Restores,
 }
@@ -310,7 +314,7 @@ impl ConnSlot {
             holder: std::sync::Mutex::new(Holder::Idle),
             job_tx: std::sync::Mutex::new(None),
             cursors: cursors::CursorTable::default(),
-            dumps: sql_dump::Dumps::default(),
+            exports: export_job::Exports::default(),
             restores: sql_restore::Restores::default(),
         }
     }
@@ -427,6 +431,22 @@ impl ConnSlot {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if *holder == Holder::Job {
             self.engine.cancel();
+        }
+    }
+
+    /// Where to connect to reach this connection's server again: through the
+    /// tunnel it opened, else directly. An error when it went through a
+    /// tunnel that is closed now. Never a new tunnel: opening one replaces
+    /// the slot's, which would cut the page's session off.
+    async fn net_route(&self) -> Result<NetRoute, (StatusCode, Json<ApiError>)> {
+        let tunneled = self
+            .origin
+            .as_ref()
+            .is_some_and(|origin| origin.ssh.is_some() || origin.http_tunnel.is_some());
+        match self.tunnel.lock().await.as_ref() {
+            Some(route) => Ok(route.net()),
+            None if tunneled => Err(internal_error("SSH 터널이 닫혀 있습니다")),
+            None => Ok(NetRoute::Direct),
         }
     }
 
@@ -749,6 +769,7 @@ pub fn app(state: AppState) -> Router {
         .route("/api/fs/list", get(fs_list))
         .route("/api/fs/stat", get(fs_stat))
         .route("/api/fs/pick", post(fs_pick))
+        .route("/api/fs/pick-save", post(fs_pick_save))
         .route("/api/fonts", get(fonts_route))
         .route("/api/schema", get(schema_route))
         .route("/api/relations", get(relations_route))
@@ -796,8 +817,6 @@ pub fn app(state: AppState) -> Router {
         )
         .route("/api/doc/explain", post(doc_explain))
         .route("/api/doc/command", post(doc_command))
-        .route("/api/doc/export", post(doc_export))
-        .route("/api/sql/export", post(sql_export))
         .route("/api/sql/cell", post(sql_cell_read))
         .route(
             "/api/sql/cell/write",
@@ -820,7 +839,6 @@ pub fn app(state: AppState) -> Router {
             "/api/doc/gridfs/files",
             post(doc_gridfs_files).delete(doc_gridfs_delete),
         )
-        .route("/api/doc/gridfs/download", get(doc_gridfs_download))
         .route("/api/doc/gridfs/upload", post(doc_gridfs_upload))
         .route("/api/doc/cursor/open", post(doc_cursor_open))
         .route("/api/doc/cursor/next", post(doc_cursor_next))
@@ -864,7 +882,7 @@ pub fn app(state: AppState) -> Router {
         .merge(keyvalue::routes())
         .merge(ai::routes())
         .merge(background::routes())
-        .merge(sql_dump::routes())
+        .merge(export_job::routes())
         .merge(sql_restore::routes())
         .layer(middleware::from_fn_with_state(state.clone(), token_guard))
         .layer(middleware::from_fn_with_state(state.clone(), host_guard))
@@ -911,17 +929,12 @@ async fn host_guard(State(state): State<AppState>, request: Request<Body>, next:
 }
 
 /// The routes that may carry the token in the query instead of the header.
-const QUERY_TOKEN_ROUTES: [&str; 3] = [
-    "/api/ws",
-    "/api/doc/gridfs/download",
-    "/api/sql/dump/download",
-];
+const QUERY_TOKEN_ROUTES: [&str; 1] = ["/api/ws"];
 
 /// Every API route wants the token, and checks it before the body or the
 /// WebSocket upgrade is read: a stale one (the server restarted) is always
 /// told as `invalid_token`, never as a malformed request. The WebSocket
-/// handshake can only carry it in the query, as can a GridFS download the
-/// browser saves itself (a plain link, not a buffered fetch).
+/// handshake can only carry it in the query.
 async fn token_guard(
     State(state): State<AppState>,
     request: Request<Body>,
@@ -1381,13 +1394,7 @@ async fn switch_db_route(
     let mut config = origin.config.clone();
     config.insert("database".into(), Value::String(database));
     // Through the tunnel the connection opened, when it went through one.
-    let net = match slot.tunnel.lock().await.as_ref() {
-        Some(route) => route.net(),
-        None if origin.ssh.is_some() || origin.http_tunnel.is_some() => {
-            return Err(internal_error("SSH 터널이 닫혀 있습니다"));
-        }
-        None => NetRoute::Direct,
-    };
+    let net = slot.net_route().await?;
     slot.cancel_if_inflight();
     slot.engine.cancel();
     // The session (and any job's transaction in it) goes with the switch.
@@ -2540,6 +2547,8 @@ async fn conns_delete(
     };
     // Their server cursors close now, not when the last request lets go.
     removed.cursors.close_all();
+    // Its exports stop, their unfinished files with them.
+    removed.exports.stop_all(&removed).await;
     // An unsaved connection's history has nowhere to come back to.
     let scope = removed.history_scope();
     if scope.starts_with(store::SESSION_PREFIX) {
@@ -3314,30 +3323,77 @@ async fn fs_pick(
     if !authorized(&state, &headers, None) {
         return Err(unauthorized());
     }
-    let dir = body
-        .dir
-        .as_deref()
-        .map(str::trim)
-        .filter(|dir| !dir.is_empty())
-        .map(|dir| match dir.strip_prefix('~') {
-            Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
-                default_dir().join(rest.trim_start_matches(['/', '\\']))
-            }
-            _ => PathBuf::from(dir),
-        });
     let request = picker::PickRequest {
         title: body.title,
         filter: body.filter.map(|filter| picker::PickFilter {
             name: filter.name,
             extensions: filter.extensions,
         }),
-        dir,
+        dir: picker_dir(body.dir.as_deref()),
         hidden: body.hidden,
     };
+    Ok(picker_stream(move |shown| {
+        picker::pick_file(&request, shown)
+    }))
+}
+
+#[derive(Deserialize)]
+struct PickSaveBody {
+    #[serde(default)]
+    title: String,
+    /// Folder to open in; a leading `~` is the home folder.
+    #[serde(default)]
+    dir: Option<String>,
+    /// Suggested file name.
+    #[serde(default)]
+    name: String,
+    /// Extensions (without the dot) the saved file keeps.
+    #[serde(default)]
+    extensions: Vec<String>,
+}
+
+/// Shows the system's save-file dialog, answering in NDJSON exactly like
+/// `fs_pick`: `{"shown": true}`, then `{"path": …}` (null when cancelled)
+/// or `{"error": {"code", "message"}}`.
+async fn fs_pick_save(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<PickSaveBody>,
+) -> Result<Response, (StatusCode, Json<ApiError>)> {
+    if !authorized(&state, &headers, None) {
+        return Err(unauthorized());
+    }
+    let request = picker::SaveRequest {
+        title: body.title,
+        dir: picker_dir(body.dir.as_deref()),
+        name: body.name,
+        extensions: body.extensions,
+    };
+    Ok(picker_stream(move |shown| {
+        picker::pick_save(&request, shown)
+    }))
+}
+
+// A dialog's start folder: blank is none, a leading `~` is the home folder.
+fn picker_dir(dir: Option<&str>) -> Option<PathBuf> {
+    dir.map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .map(|dir| match dir.strip_prefix('~') {
+            Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => {
+                default_dir().join(rest.trim_start_matches(['/', '\\']))
+            }
+            _ => PathBuf::from(dir),
+        })
+}
+
+// Runs a dialog on a blocking thread and streams its NDJSON answer.
+fn picker_stream(
+    pick: impl FnOnce(&mut dyn FnMut()) -> Result<Option<String>, picker::PickError> + Send + 'static,
+) -> Response {
     let (lines, mut rx) = mpsc::unbounded_channel::<Bytes>();
     tokio::task::spawn_blocking(move || {
         let line = |value: Value| Bytes::from(format!("{value}\n"));
-        let picked = picker::pick_file(&request, &mut || {
+        let picked = pick(&mut || {
             let _ = lines.send(line(json!({ "shown": true })));
         });
         let error =
@@ -3359,11 +3415,11 @@ async fn fs_pick(
         rx.poll_recv(cx)
             .map(|line| line.map(Ok::<_, std::convert::Infallible>))
     });
-    Ok((
+    (
         [(header::CONTENT_TYPE, "application/x-ndjson")],
         Body::from_stream(stream),
     )
-        .into_response())
+        .into_response()
 }
 
 // What this build is: GET /api/version.
@@ -4080,57 +4136,6 @@ async fn doc_command(
     doc_call!(slot, Holder::Protected, |ops| ops.command(&req)).map(Json)
 }
 
-#[derive(Deserialize)]
-struct SqlExportRequest {
-    sql: String,
-    #[serde(flatten)]
-    export: driver::NativeExport,
-}
-
-/// What ends a native export that failed midway, on a line of its own: the
-/// file so far is useless, and the page reads the error from it.
-const EXPORT_ERROR_MARK: &str = "__tablepeek_error__";
-
-/// Streams a read's whole result as a file the database writes itself
-/// (ClickHouse's CSV and JSONEachRow), beside the page's statements. A
-/// failure before the first byte is the usual error reply; one midway ends
-/// the body with `\n__tablepeek_error__ {code, message}\n`.
-async fn sql_export(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(params): Query<ConnQuery>,
-    Json(req): Json<SqlExportRequest>,
-) -> Result<Response, (StatusCode, Json<ApiError>)> {
-    if !authorized(&state, &headers, None) {
-        return Err(unauthorized());
-    }
-    let slot = slot_for(&state, params.conn.as_deref()).await?;
-    let chunks = slot
-        .engine
-        .export_native(&req.sql, &req.export)
-        .await
-        .map_err(engine_error)?;
-    let body = chunks.map(|chunk| {
-        Ok::<_, std::convert::Infallible>(match chunk {
-            Ok(bytes) => Bytes::from(bytes),
-            Err(err) => {
-                let (_, Json(error)) = engine_error(err);
-                Bytes::from(format!("\n{EXPORT_ERROR_MARK} {}\n", json!(error)))
-            }
-        })
-    });
-    let content_type = if req.export.format == "json" {
-        "application/json; charset=utf-8"
-    } else {
-        "text/csv; charset=utf-8"
-    };
-    Ok((
-        [(header::CONTENT_TYPE, content_type)],
-        Body::from_stream(body),
-    )
-        .into_response())
-}
-
 /// A binary cell's whole value as a file, streamed as the session reads it
 /// (`capabilities.binary_cells`). A failure midway breaks the response off,
 /// so the page never takes a partial value for the whole.
@@ -4256,41 +4261,6 @@ async fn sql_count(
     .await
     .map(Json)
     .map_err(engine_error)
-}
-
-/// Streams a find or an aggregation as NDJSON: one canonical EJSON document
-/// a line, then `{"$end": {"count": n}}`. A failure midway ends it with
-/// `{"$error": {"code", "message"}}` instead. The client cancels by going
-/// away: the stream is dropped, and the server's cursor with it.
-async fn doc_export(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(params): Query<ConnQuery>,
-    Json(req): Json<driver::ExportRequest>,
-) -> Result<Response, (StatusCode, Json<ApiError>)> {
-    let slot = doc_slot(&state, &headers, params.conn.as_deref()).await?;
-    // Read beside the page's statements: an export neither waits behind
-    // them nor holds them up while the file downloads.
-    let docs = doc_beside!(slot, |ops| ops.export(&req))?;
-    let line = |value: Value| Bytes::from(format!("{value}\n"));
-    let lines = futures_util::stream::unfold(Some((docs, 0u64)), move |state| async move {
-        let (mut docs, count) = state?;
-        Some(match docs.next().await {
-            Some(Ok(doc)) => (line(doc), Some((docs, count + 1))),
-            Some(Err(err)) => {
-                let (_, Json(error)) = engine_error(err);
-                let error = json!({ "$error": error });
-                (line(error), None)
-            }
-            None => (line(json!({ "$end": { "count": count } })), None),
-        })
-    })
-    .map(Ok::<_, std::convert::Infallible>);
-    Ok((
-        [(header::CONTENT_TYPE, "application/x-ndjson")],
-        Body::from_stream(lines),
-    )
-        .into_response())
 }
 
 /// The server status the performance tab polls; read beside whatever holds
@@ -4447,21 +4417,6 @@ async fn doc_gridfs_delete(
     Ok(Json(json!({ "ok": true })))
 }
 
-#[derive(Deserialize)]
-struct GridFsDownloadParams {
-    conn: Option<String>,
-    #[serde(default)]
-    db: String,
-    #[serde(default)]
-    bucket: String,
-    /// The file's `_id` as canonical Extended JSON text.
-    #[serde(default)]
-    id: String,
-    /// The token, for a plain link the browser saves (see `token_guard`).
-    #[serde(default)]
-    token: Option<String>,
-}
-
 /// Extended JSON text from a query parameter.
 fn ejson_param(name: &str, text: &str) -> Result<Value, (StatusCode, Json<ApiError>)> {
     serde_json::from_str(text).map_err(|err| {
@@ -4470,63 +4425,6 @@ fn ejson_param(name: &str, text: &str) -> Result<Value, (StatusCode, Json<ApiErr
             format!("{name}은(는) Extended JSON이어야 합니다: {err}"),
         )
     })
-}
-
-/// `attachment` with the name in RFC 5987 form, which keeps any script.
-fn attachment(filename: &str) -> String {
-    let mut encoded = String::with_capacity(filename.len());
-    for byte in filename.bytes() {
-        if byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte) {
-            encoded.push(byte as char);
-        } else {
-            encoded.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    format!("attachment; filename*=UTF-8''{encoded}")
-}
-
-/// A GridFS file's bytes, read from the server as they go out. Its name
-/// rides in Content-Disposition and its length in Content-Length; a failure
-/// midway cuts the reply short of that length.
-async fn doc_gridfs_download(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    Query(params): Query<GridFsDownloadParams>,
-) -> Result<Response, (StatusCode, Json<ApiError>)> {
-    if !authorized(&state, &headers, params.token.as_deref()) {
-        return Err(unauthorized());
-    }
-    let slot = slot_for(&state, params.conn.as_deref()).await?;
-    let req = driver::GridFsFileRef {
-        db: params.db,
-        bucket: params.bucket,
-        id: ejson_param("id", &params.id)?,
-        confirmed: false,
-    };
-    let file = doc_beside!(slot, |ops| ops.gridfs_download(&req))?;
-    let bytes = file.bytes.map(|chunk| {
-        chunk
-            .map(Bytes::from)
-            .map_err(|err| std::io::Error::other(err.to_string()))
-    });
-    let mut response = Body::from_stream(bytes).into_response();
-    let reply = response.headers_mut();
-    let content_type = file
-        .content_type
-        .as_deref()
-        .and_then(|kind| header::HeaderValue::from_str(kind).ok())
-        .unwrap_or(header::HeaderValue::from_static("application/octet-stream"));
-    reply.insert(header::CONTENT_TYPE, content_type);
-    reply.insert(
-        header::CONTENT_LENGTH,
-        header::HeaderValue::from(file.length),
-    );
-    if let Ok(disposition) =
-        header::HeaderValue::from_str(&attachment(file.filename.as_deref().unwrap_or("file")))
-    {
-        reply.insert(header::CONTENT_DISPOSITION, disposition);
-    }
-    Ok(response)
 }
 
 #[derive(Deserialize)]
@@ -5983,7 +5881,7 @@ mod tests {
         assert!(store.get("b").is_some());
     }
 
-    fn temp_dir(name: &str) -> std::path::PathBuf {
+    pub(crate) fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "tablepeek-server-test-{}-{}-{name}",
             std::process::id(),
@@ -6587,15 +6485,6 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.1.code, "unsupported_capability");
-        let err = doc_export(
-            State(state.clone()),
-            test_headers(),
-            conn_query(None),
-            body(json!({ "db": "d", "coll": "c" })),
-        )
-        .await
-        .unwrap_err();
-        assert_eq!(err.1.code, "unsupported_capability");
         let err = doc_perf(State(state.clone()), test_headers(), conn_query(None))
             .await
             .unwrap_err();
@@ -6664,52 +6553,6 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(err.1.code, "unsupported_capability");
-        let download = |headers: HeaderMap, token: Option<&str>, id: &str| {
-            doc_gridfs_download(
-                State(state.clone()),
-                headers,
-                Query(GridFsDownloadParams {
-                    conn: None,
-                    db: "d".into(),
-                    bucket: "fs".into(),
-                    id: id.into(),
-                    token: token.map(str::to_string),
-                }),
-            )
-        };
-        let oid = r#"{"$oid":"65f1a0c2b7e4d3a1f0e9c8b7"}"#;
-        assert_eq!(
-            download(test_headers(), None, "not json")
-                .await
-                .unwrap_err()
-                .1
-                .code,
-            "bad_request"
-        );
-        assert_eq!(
-            download(test_headers(), None, oid)
-                .await
-                .unwrap_err()
-                .1
-                .code,
-            "unsupported_capability"
-        );
-        // A plain link carries the token in the query instead.
-        assert_eq!(
-            download(HeaderMap::new(), Some("test-token"), oid)
-                .await
-                .unwrap_err()
-                .1
-                .code,
-            "unsupported_capability"
-        );
-        assert_eq!(
-            download(HeaderMap::new(), Some("old-token"), oid)
-                .await
-                .unwrap_err()
-                .0,
-            StatusCode::UNAUTHORIZED
-        );
         let err = doc_gridfs_upload(
             State(state.clone()),
             test_headers(),
@@ -6782,18 +6625,6 @@ mod tests {
         .0;
         assert_eq!(closed, json!({ "ok": true, "closed": false }));
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn downloads_name_the_file_in_any_script() {
-        assert_eq!(
-            attachment("report.pdf"),
-            "attachment; filename*=UTF-8''report.pdf"
-        );
-        assert_eq!(
-            attachment("월 보고서 \"1\".pdf"),
-            "attachment; filename*=UTF-8''%EC%9B%94%20%EB%B3%B4%EA%B3%A0%EC%84%9C%20%221%22.pdf"
-        );
     }
 
     #[test]
@@ -6875,7 +6706,6 @@ mod tests {
             ("POST", "/api/doc/aggregate", ""),
             ("POST", "/api/doc/command", ""),
             ("GET", "/api/ws?token=old-token", ws),
-            ("GET", "/api/doc/gridfs/download?token=old-token&id=1", ""),
             ("POST", "/api/doc/gridfs/upload?token=test-token", ""),
         ] {
             let mut stream = tokio::net::TcpStream::connect(&host).await.unwrap();
@@ -7122,58 +6952,50 @@ mod tests {
             .sql
             .contains(".updateOne({ _id: 1 }, { $set: { a: 1 } })")));
 
-        // Export: one document a line, then the count.
-        let export = |req: Value| {
-            doc_export(
-                State(state.clone()),
-                test_headers(),
-                conn_query(conn),
-                body(req),
+        // Export: the documents as an export job reads them.
+        let docs_slot = &slot;
+        let export = move |req: Value| async move {
+            let req: driver::ExportRequest = serde_json::from_value(req).unwrap();
+            let session = docs_slot.engine.document().await.unwrap();
+            session.ops().export(&req).await
+        };
+        // Every document up to the end, and the failure that ended the read.
+        let read_all = |mut docs: driver::DocStream| async move {
+            let mut read = Vec::new();
+            while let Some(doc) = docs.next().await {
+                match doc {
+                    Ok(doc) => read.push(doc),
+                    Err(err) => return (read, Some(err)),
+                }
+            }
+            (read, None)
+        };
+        let (paid, failure) = read_all(
+            export(
+                json!({ "db": "shop", "coll": "orders", "filter": { "status": "paid" },
+                                         "sort": { "_id": 1 }, "limit": 7 }),
             )
-        };
-        let lines = |bytes: Bytes| -> Vec<Value> {
-            String::from_utf8(bytes.to_vec())
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect()
-        };
-        let read_all = |response: Response| async move {
-            axum::body::to_bytes(response.into_body(), usize::MAX)
-                .await
-                .unwrap()
-        };
-        let response = export(
-            json!({ "db": "shop", "coll": "orders", "filter": { "status": "paid" },
-                                     "sort": { "_id": 1 }, "limit": 7 }),
+            .await
+            .unwrap(),
         )
-        .await
-        .unwrap();
-        assert_eq!(
-            response.headers()[header::CONTENT_TYPE],
-            "application/x-ndjson"
-        );
-        let exported = lines(read_all(response).await);
-        assert_eq!(exported.len(), 8);
-        assert!(exported[..7].iter().all(|doc| doc["status"] == "paid"));
-        assert_eq!(exported[7], json!({ "$end": { "count": 7 } }));
-        let grouped = lines(
-            read_all(
-                export(json!({ "db": "shop", "coll": "orders",
-                               "pipeline": [{ "$group": { "_id": "$status" } }] }))
-                .await
-                .unwrap(),
-            )
-            .await,
-        );
-        let statuses = grouped.len() - 1;
-        assert_eq!(grouped[statuses], json!({ "$end": { "count": statuses } }));
+        .await;
+        assert!(failure.is_none());
+        assert_eq!(paid.len(), 7);
+        assert!(paid.iter().all(|doc| doc["status"] == "paid"));
+        let (grouped, failure) = read_all(
+            export(json!({ "db": "shop", "coll": "orders",
+                           "pipeline": [{ "$group": { "_id": "$status" } }] }))
+            .await
+            .unwrap(),
+        )
+        .await;
+        assert!(failure.is_none() && !grouped.is_empty());
         let err = export(json!({ "db": "shop", "coll": "orders", "pipeline": [{ "$out": "x" }] }))
             .await
-            .unwrap_err();
-        assert_eq!(err.1.code, "bad_request");
-        // A failure midway (past the first batch of 101) ends the stream
-        // with $error and no $end.
+            .err()
+            .unwrap();
+        assert_eq!(engine_error(err).1.code, "bad_request");
+        // A failure midway (past the first batch of 101) ends the read with it.
         let pivot = doc_find(
             State(state.clone()),
             test_headers(),
@@ -7185,27 +7007,19 @@ mod tests {
         .0
         .docs[0]["_id"]
             .clone();
-        let failed = lines(
-            read_all(
-                export(json!({ "db": "shop", "coll": "orders", "pipeline": [
-                    { "$sort": { "_id": 1 } },
-                    { "$project": { "x": { "$cond": [{ "$gte": ["$_id", pivot] }, { "$toInt": "$status" }, 1] } } }
-                ] }))
-                .await
-                .unwrap(),
-            )
-            .await,
-        );
-        let (last, docs) = failed.split_last().unwrap();
+        let (docs, failure) = read_all(
+            export(json!({ "db": "shop", "coll": "orders", "pipeline": [
+                { "$sort": { "_id": 1 } },
+                { "$project": { "x": { "$cond": [{ "$gte": ["$_id", pivot] }, { "$toInt": "$status" }, 1] } } }
+            ] }))
+            .await
+            .unwrap(),
+        )
+        .await;
+        let code = engine_error(failure.unwrap()).1.code.clone();
         // The batch holding the failure is lost whole; the ones before it arrived.
-        assert!((101..150).contains(&docs.len()), "{} {last}", docs.len());
-        assert!(
-            last["$error"]["code"]
-                .as_str()
-                .unwrap()
-                .starts_with("mongo_"),
-            "{last}"
-        );
+        assert!((101..150).contains(&docs.len()), "{} {code}", docs.len());
+        assert!(code.starts_with("mongo_"), "{code}");
 
         // Going away closes the server's cursor. Counted on this namespace
         // alone: other tests open cursors of their own meanwhile.
@@ -7227,13 +7041,12 @@ mod tests {
             reply["cursor"]["firstBatch"].as_array().unwrap().len()
         };
         let before = open_cursors().await;
-        let response = export(json!({ "db": "shop", "coll": "orders" }))
+        let mut docs = export(json!({ "db": "shop", "coll": "orders" }))
             .await
             .unwrap();
-        let mut frames = response.into_body().into_data_stream();
-        assert!(frames.next().await.unwrap().is_ok());
+        assert!(docs.next().await.unwrap().is_ok());
         assert_eq!(open_cursors().await, before + 1);
-        drop(frames);
+        drop(docs);
         let mut closed = false;
         for _ in 0..50 {
             if open_cursors().await == before {
@@ -7484,27 +7297,16 @@ mod tests {
         .unwrap()
         .0;
         assert!(plan.to_string().contains("IXSCAN"), "{plan}");
-        let exported = doc_export(
-            State(state.clone()),
-            test_headers(),
-            conn_query(conn),
-            body(
-                json!({ "db": "tablepeek_test", "coll": coll, "filter": { "name": "kim" },
-                         "collation": collation }),
-            ),
+        let req: driver::ExportRequest = serde_json::from_value(
+            json!({ "db": "tablepeek_test", "coll": coll, "filter": { "name": "kim" },
+                     "collation": collation }),
         )
-        .await
         .unwrap();
-        let exported = axum::body::to_bytes(exported.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        assert_eq!(
-            exported
-                .split(|byte| *byte == b'\n')
-                .filter(|line| !line.is_empty())
-                .count(),
-            3
-        );
+        let session = slot.engine.document().await.unwrap();
+        let exported: Vec<_> = session.ops().export(&req).await.unwrap().collect().await;
+        drop(session);
+        assert_eq!(exported.len(), 3);
+        assert!(exported.iter().all(Result::is_ok));
 
         // Update preview: the first documents before and after, nothing kept.
         let preview = doc_update_preview(
@@ -7839,31 +7641,23 @@ mod tests {
         .0;
         assert_eq!(chunks.count, Some(21), "only the whole file's chunks");
         let download = |id: &Value| {
-            doc_gridfs_download(
-                State(state.clone()),
-                test_headers(),
-                Query(GridFsDownloadParams {
-                    conn: conn.map(str::to_string),
-                    db: "tablepeek_test".into(),
-                    bucket: bucket.clone(),
-                    id: id.to_string(),
-                    token: None,
-                }),
-            )
+            let slot = &slot;
+            let req = driver::GridFsFileRef {
+                db: "tablepeek_test".into(),
+                bucket: bucket.clone(),
+                id: id.clone(),
+                confirmed: false,
+            };
+            async move {
+                let session = slot.engine.document().await.unwrap();
+                session.ops().gridfs_download(&req).await
+            }
         };
-        let response = download(&id).await.unwrap();
-        assert_eq!(
-            response.headers()[header::CONTENT_LENGTH],
-            data.len().to_string().as_str()
-        );
-        assert_eq!(
-            response.headers()[header::CONTENT_DISPOSITION],
-            "attachment; filename*=UTF-8''%EB%B3%B4%EA%B3%A0%EC%84%9C%201.bin"
-        );
-        let downloaded = axum::body::to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap();
-        assert!(downloaded == data, "the bytes came back different");
+        let file = download(&id).await.unwrap();
+        assert_eq!(file.length, data.len() as u64);
+        assert_eq!(file.filename.as_deref(), Some("보고서 1.bin"));
+        let downloaded: Vec<Vec<u8>> = file.bytes.map(Result::unwrap).collect().await;
+        assert!(downloaded.concat() == data, "the bytes came back different");
         let delete = |confirmed: bool| {
             doc_gridfs_delete(
                 State(state.clone()),
@@ -7876,7 +7670,7 @@ mod tests {
         };
         assert_eq!(delete(false).await.unwrap_err().1.code, "bad_request");
         let _ = delete(true).await.unwrap();
-        let err = download(&id).await.unwrap_err();
+        let err = engine_error(download(&id).await.err().unwrap());
         assert_eq!(
             (err.0, err.1.code.as_str()),
             (StatusCode::NOT_FOUND, "not_found")
@@ -11323,7 +11117,7 @@ mod tests {
 
     /// The app on a loopback port, as the page reaches it: its address and
     /// the server task.
-    async fn served(
+    pub(crate) async fn served(
         dir: &std::path::Path,
     ) -> (String, tokio::task::JoinHandle<std::io::Result<()>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -11336,7 +11130,7 @@ mod tests {
         (format!("http://{host}"), server)
     }
 
-    async fn api_json(request: reqwest::RequestBuilder) -> Value {
+    pub(crate) async fn api_json(request: reqwest::RequestBuilder) -> Value {
         let reply = request
             .header("x-tablepeek-token", "test-token")
             .send()
@@ -11353,7 +11147,7 @@ mod tests {
     /// SQLite's lexing, as its dialect gives it to a restore.
     const SQLITE_LEXING: &str = r#"{"bracketNames":true}"#;
 
-    async fn restore_text(
+    pub(crate) async fn restore_text(
         client: &reqwest::Client,
         base: &str,
         id: &str,
@@ -11375,7 +11169,7 @@ mod tests {
         .await
     }
 
-    async fn rows_of(client: &reqwest::Client, base: &str, sql: &str) -> Value {
+    pub(crate) async fn rows_of(client: &reqwest::Client, base: &str, sql: &str) -> Value {
         api_json(
             client
                 .post(format!("{base}/api/query"))
@@ -11383,89 +11177,6 @@ mod tests {
         )
         .await["rows"]
             .clone()
-    }
-
-    #[tokio::test]
-    async fn sql_dump_restores_every_row_as_it_was() {
-        let dir = temp_dir("sql-dump");
-        let (base, server) = served(&dir).await;
-        let client = reqwest::Client::new();
-        // More rows than a read's batch; quotes, a backslash, a ; and a
-        // comment marker inside text; NULLs; floats JavaScript writes with
-        // an exponent; and blobs past what a grid cell shows.
-        for sql in [
-            "CREATE TABLE src (id INTEGER PRIMARY KEY, name TEXT, score REAL, data BLOB)",
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12345) \
-             INSERT INTO src SELECT i, \
-             CASE WHEN i % 5 = 0 THEN NULL ELSE 'it''s ' || i || ' \\ ; -- é😀' || char(10) || 'next' END, \
-             CASE i WHEN 1 THEN 1e21 WHEN 2 THEN 1.5e-7 ELSE i * 0.1 END, \
-             CASE WHEN i % 1000 = 0 THEN randomblob(20000) ELSE randomblob(i % 40) END FROM n",
-        ] {
-            api_json(
-                client
-                    .post(format!("{base}/api/exec"))
-                    .json(&json!({ "sql": sql })),
-            )
-            .await;
-        }
-        let column = |name: &str, binary: bool| json!({ "name": name, "quoted": format!("\"{name}\""), "binary": binary, "declared": null });
-        let plan = json!({
-            "filename": "backup.sql",
-            "head": "-- head\n\n",
-            "tables": [{
-                "name": "src",
-                "before": "-- src\nCREATE TABLE dst (id INTEGER PRIMARY KEY, name TEXT, score REAL, data BLOB);\n",
-                "select": "SELECT * FROM \"src\" ORDER BY \"id\"",
-                "target": "\"dst\"",
-                "columns": [column("id", false), column("name", false), column("score", false), column("data", true)],
-                "single_row": false,
-                "after": "\n",
-            }],
-            "tail": "-- end\n",
-        });
-        let id = api_json(client.post(format!("{base}/api/sql/dump")).json(&plan)).await["id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        // The link the browser follows carries the token in its query.
-        let download = client
-            .get(format!("{base}/api/sql/dump/download"))
-            .query(&[("id", id.as_str()), ("token", "test-token")])
-            .send()
-            .await
-            .unwrap();
-        assert!(download.status().is_success());
-        assert_eq!(
-            download.headers()[header::CONTENT_DISPOSITION],
-            "attachment; filename*=UTF-8''backup.sql"
-        );
-        let file = download.text().await.unwrap();
-        assert!(file.starts_with("-- head\n\n-- src\nCREATE TABLE dst"));
-        assert!(file.ends_with(");\n\n-- end\n"));
-        let progress = api_json(
-            client
-                .get(format!("{base}/api/sql/dump/progress"))
-                .query(&[("id", id.as_str())]),
-        )
-        .await;
-        assert_eq!(progress["state"], json!("done"));
-        assert_eq!(progress["tables_done"], json!(1));
-        assert_eq!(progress["rows"], json!(12345));
-        assert_eq!(progress["bytes"], json!(file.len()));
-
-        // The CREATE TABLE, then 13 INSERTs of at most 1000 rows.
-        let restored = restore_text(&client, &base, "r1", file, false).await;
-        assert_eq!(
-            restored,
-            json!({ "statements": 14, "stopped": false, "rolled_back": false, "failure": null })
-        );
-        let read = "SELECT id, name, score, hex(data) FROM {} ORDER BY id";
-        assert_eq!(
-            rows_of(&client, &base, &read.replace("{}", "dst")).await,
-            rows_of(&client, &base, &read.replace("{}", "src")).await
-        );
-        server.abort();
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
@@ -11555,40 +11266,6 @@ mod tests {
         assert_eq!(outcome["failure"]["line"], json!(2));
         assert_eq!(outcome["rolled_back"], json!(true));
         assert_eq!(rows().await, json!([[1, 2], [2, 1]]));
-        server.abort();
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_sql_dump_stopped_before_its_download_never_starts() {
-        let dir = temp_dir("sql-dump-stop");
-        let (base, server) = served(&dir).await;
-        let client = reqwest::Client::new();
-        let plan = json!({ "filename": "b.sql", "head": "", "tables": [], "tail": "" });
-        let id = api_json(client.post(format!("{base}/api/sql/dump")).json(&plan)).await["id"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        api_json(
-            client
-                .post(format!("{base}/api/sql/dump/stop"))
-                .query(&[("id", id.as_str())]),
-        )
-        .await;
-        let download = client
-            .get(format!("{base}/api/sql/dump/download"))
-            .query(&[("id", id.as_str()), ("token", "test-token")])
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(download.status(), StatusCode::BAD_REQUEST);
-        let progress = api_json(
-            client
-                .get(format!("{base}/api/sql/dump/progress"))
-                .query(&[("id", id.as_str())]),
-        )
-        .await;
-        assert_eq!(progress["state"], json!("stopped"));
         server.abort();
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -31,10 +31,6 @@ export interface CsvOptions extends CsvFormat {
   nestedJson?: boolean;
 }
 
-// The server's ceiling for one query's rows. Exports that can't page (an
-// arbitrary SQL result, a view, a table with no key) read one pass up to it.
-export const EXPORT_MAX_ROWS = 500000;
-
 export const EXPORT_MIME: Record<ExportFormat | "zip" | "gzip", string> = {
   csv: "text/csv;charset=utf-8",
   json: "application/json;charset=utf-8",
@@ -336,10 +332,6 @@ export function exportBaseName(title: string, date = new Date()): string {
   return `${base}_${stamp}`;
 }
 
-export function suggestFilename(title: string, format: ExportFormat | string, date = new Date()): string {
-  return `${exportBaseName(title, date)}.${format}`;
-}
-
 // A name a file system takes as it is: a table's name inside a zip, say.
 export function safeFileName(name: string): string {
   const cleaned = name
@@ -347,19 +339,6 @@ export function safeFileName(name: string): string {
     .trim()
     .replace(/^\.+|\.+$/g, "");
   return cleaned === "" ? "export" : cleaned;
-}
-
-export function downloadBlob(filename: string, data: string | Blob, mime = "application/octet-stream"): void {
-  const blob = typeof data === "string" ? new Blob([data], { type: mime }) : data;
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  // A large file may still be reading from the URL once click() returns.
-  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 // About 1M characters per part.

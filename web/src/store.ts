@@ -18,6 +18,7 @@ import { appErrorFromBody, toAppError, type AppError, type UndoReport } from "./
 import { notifyError } from "./components/ErrorNotice";
 import { capabilitiesOf, engineById, type Capabilities, type EngineDescriptor, type FieldValue } from "./engines";
 import { authToken as tokenValue } from "./token";
+import { stringifyJson } from "./engines/mongodb/bson";
 
 export interface EngineMeta {
   // The engine's id.
@@ -2382,42 +2383,6 @@ export interface NativeExportOptions {
   nested_json: boolean;
 }
 
-// The line a native export that failed midway ends with (server.rs
-// EXPORT_ERROR_MARK), followed by the error as JSON.
-const EXPORT_ERROR_MARK = "\n__tablepeek_error__ ";
-
-// A read's whole result as the file the database writes, downloaded as it
-// streams; a failure midway, which ends the stream with the mark, throws.
-async function exportNative(
-  conn: string,
-  sql: string,
-  options: NativeExportOptions,
-  signal: AbortSignal,
-): Promise<Blob> {
-  const response = await serverFetch(`/api/sql/export?conn=${encodeURIComponent(conn)}`, {
-    method: "POST",
-    signal,
-    body: JSON.stringify({ sql, ...options }),
-  });
-  if (!response.ok) {
-    throw new ApiRequestError(appErrorFromBody(await response.json().catch(() => null), response.status));
-  }
-  const blob = await response.blob();
-  // The mark comes last; only the file's end is read for it.
-  const tail = await blob.slice(Math.max(0, blob.size - 8192)).text();
-  const at = tail.lastIndexOf(EXPORT_ERROR_MARK);
-  if (at >= 0) {
-    let body: unknown = null;
-    try {
-      body = JSON.parse(tail.slice(at + EXPORT_ERROR_MARK.length));
-    } catch {
-      body = null;
-    }
-    throw new ApiRequestError(appErrorFromBody(body, 500));
-  }
-  return blob;
-}
-
 // One cell of a saved row by its table's key, as /api/sql/cell names it.
 export interface CellRef {
   table: string;
@@ -2458,48 +2423,6 @@ async function addBackground(file: Blob): Promise<string> {
 
 async function removeBackground(id: string): Promise<void> {
   await api<{ ok: boolean }>(`/api/backgrounds/${encodeURIComponent(id)}`, { method: "DELETE" });
-}
-
-// A binary cell's whole value (capabilities.binary_cells), read as the
-// server streams it; `onProgress` gets the bytes received so far. A stream
-// that breaks off throws rather than giving part of the value.
-async function readBinaryCell(
-  conn: string,
-  cell: CellRef,
-  onProgress: (received: number) => void,
-  signal: AbortSignal,
-): Promise<Blob> {
-  const response = await serverFetch(`/api/sql/cell?conn=${encodeURIComponent(conn)}`, {
-    method: "POST",
-    signal,
-    body: JSON.stringify(cell),
-  });
-  if (!response.ok) {
-    throw new ApiRequestError(appErrorFromBody(await response.json().catch(() => null), response.status));
-  }
-  const reader = response.body?.getReader();
-  if (reader === undefined) {
-    return response.blob();
-  }
-  const parts: Uint8Array[] = [];
-  let received = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      parts.push(value);
-      received += value.byteLength;
-      onProgress(received);
-    }
-  } catch (error) {
-    if (error instanceof DOMException && error.name === "AbortError") {
-      throw error;
-    }
-    throw new ApiRequestError({ code: "network", message: t("값을 끝까지 받지 못했습니다") });
-  }
-  return new Blob(parts as BlobPart[], { type: "application/octet-stream" });
 }
 
 // Replaces a binary cell with `data`, which the browser sends from memory
@@ -2546,62 +2469,95 @@ function writeBinaryCell(
   });
 }
 
-// A table's place in an SQL dump the server writes (POST /api/sql/dump):
-// `before` as given, then every row of `select` (null: none) as INSERT
-// statements into `target`, each followed by a newline, then `after`. The
-// result's columns are matched to `columns` by name; `quoted` is how a
-// statement names one, `binary` marks bytes (binary literals) and `declared`
-// is the declared type, for literals that depend on it.
-export interface DumpTablePlan {
+// One item of a file the server writes (POST /api/export): `before` as
+// given, then every row of `select` (null: none) in the file's format, then
+// `after`. The read's columns are matched to `columns` by name; `quoted` is
+// how an INSERT names one, `numeric` marks numbers held as text, `binary`
+// bytes and `declared` is the declared type, for literals that depend on it.
+// `own_session`: the rows are read on a session of the job's own, so the
+// page keeps its connection meanwhile.
+export interface ExportItemPlan {
   name: string;
+  entry: string;
   before: string;
+  after: string;
   select: string | null;
+  // The rows come as the file the database writes itself (top-level `native`).
+  native: boolean;
   target: string;
-  columns: { name: string; quoted: string; binary: boolean; declared: string | null }[];
+  columns: { name: string; quoted: string | null; numeric: boolean; binary: boolean; declared: string | null }[];
   // One row per INSERT, for an engine whose VALUES takes one.
   single_row: boolean;
-  after: string;
+  expected_rows: number | null;
+  own_session: boolean;
+  // Where the bytes come from when they aren't SQL rows (a "raw" plan).
+  source?: ExportItemSource;
 }
 
-// The whole file: `head`, each table in order, then `tail`, all written as given.
-export interface DumpPlan {
-  filename: string;
+// A source a "raw" export reads (crates/tablepeek-server/src/export_sources.rs):
+// a MongoDB find or aggregation and an Elasticsearch/OpenSearch search, which
+// the server formats as `file` says, and files the database holds as they are.
+export type ExportItemSource =
+  | { kind: "docs"; request: unknown; file: unknown }
+  | { kind: "hits"; request: unknown; file: unknown }
+  | { kind: "key"; request: { db: number; key: unknown; format: string } }
+  | { kind: "grid_fs"; file: { db: string; bucket: string; id: unknown } }
+  | { kind: "cell"; cell: CellRef };
+
+export interface ExportCsvPlan {
+  header: boolean;
+  bom: boolean;
+  delimiter: string;
+  quote: string;
+  line_break: string;
+  decimal: string;
+  null_as_empty: boolean;
+  line_break_as_space: boolean;
+}
+
+// The whole file, written by the server straight to `path`: `head`, each
+// item in order, then `tail`.
+export interface ExportPlan {
+  path: string;
+  overwrite: boolean;
+  // "raw": every item's bytes come from its `source`, written as they come.
+  format: "csv" | "json" | "sql" | "xlsx" | "raw";
+  gzip: boolean;
+  csv: ExportCsvPlan;
+  native: NativeExportOptions | null;
   head: string;
-  tables: DumpTablePlan[];
   tail: string;
+  items: ExportItemPlan[];
 }
 
-// How far a dump has got. "waiting": its download hasn't been asked for yet;
-// `rows` counts the current table's rows written so far.
-export interface DumpProgress {
-  state: "waiting" | "running" | "done" | "failed" | "stopped";
-  table: string | null;
-  tables_done: number;
-  tables: number;
+// How far an export has got; `rows` counts the current item's rows so far.
+export interface ExportProgress {
+  state: "running" | "done" | "failed" | "stopped";
+  item: string | null;
+  items_done: number;
+  items: number;
   rows: number;
+  expected_rows: number | null;
   bytes: number;
+  path: string;
   error: ApiRequestError | null;
 }
 
-// Hands the server a dump to write; it starts once its download (see
-// dumpDownloadUrl) is asked for. Resolves to the dump's id.
-async function startDump(conn: string, plan: DumpPlan): Promise<string> {
-  const body = await api<{ id: string }>(`/api/sql/dump?conn=${encodeURIComponent(conn)}`, {
+// Starts the server writing an export; fails with code "file_exists" when
+// the file is there and `overwrite` is off.
+async function startExport(conn: string, plan: ExportPlan): Promise<{ id: string; path: string }> {
+  return api<{ id: string; path: string }>(`/api/export?conn=${encodeURIComponent(conn)}`, {
     method: "POST",
-    body: JSON.stringify(plan),
+    // Written in the order the page holds keys: a MongoDB sort or filter
+    // with number-like field names keeps its order (JSON.stringify would
+    // move them first).
+    body: stringifyJson(plan),
   });
-  return body.id;
 }
 
-// The dump's file, streamed as the server writes it: a link the browser
-// downloads itself (the token in the query), so the page never holds it.
-function dumpDownloadUrl(conn: string, id: string): string {
-  return `/api/sql/dump/download?${new URLSearchParams({ conn, id, token: tokenValue })}`;
-}
-
-async function dumpProgress(conn: string, id: string): Promise<DumpProgress> {
-  const body = await api<Omit<DumpProgress, "error"> & { error: unknown }>(
-    `/api/sql/dump/progress?conn=${encodeURIComponent(conn)}&id=${encodeURIComponent(id)}`,
+async function exportProgress(conn: string, id: string): Promise<ExportProgress> {
+  const body = await api<Omit<ExportProgress, "error"> & { error: unknown }>(
+    `/api/export/progress?conn=${encodeURIComponent(conn)}&id=${encodeURIComponent(id)}`,
   );
   return {
     ...body,
@@ -2609,10 +2565,35 @@ async function dumpProgress(conn: string, id: string): Promise<DumpProgress> {
   };
 }
 
-async function stopDump(conn: string, id: string): Promise<void> {
-  await api<{ ok: boolean }>(`/api/sql/dump/stop?conn=${encodeURIComponent(conn)}&id=${encodeURIComponent(id)}`, {
+async function stopExport(conn: string, id: string): Promise<void> {
+  await api<{ ok: boolean }>(`/api/export/stop?conn=${encodeURIComponent(conn)}&id=${encodeURIComponent(id)}`, {
     method: "POST",
   });
+}
+
+// Writes a file the page made to `path` on this machine.
+async function saveFile(path: string, blob: Blob, overwrite: boolean): Promise<{ path: string; bytes: number }> {
+  return api<{ path: string; bytes: number }>(
+    `/api/fs/save?path=${encodeURIComponent(path)}&overwrite=${overwrite}`,
+    { method: "POST", headers: { "content-type": "application/octet-stream" }, body: blob },
+  );
+}
+
+// Shows the file in the system's file manager.
+async function revealFile(path: string): Promise<void> {
+  await api<{ ok: boolean }>("/api/fs/reveal", { method: "POST", body: JSON.stringify({ path }) });
+}
+
+// The Downloads folder, or the home folder without one.
+async function downloadsDir(): Promise<string> {
+  return (await api<{ path: string }>("/api/fs/downloads")).path;
+}
+
+export interface PickSaveOptions {
+  title: string;
+  dir: string | null;
+  name: string;
+  extensions: string[];
 }
 
 // What a restore did: the statements it ran, whether a stop ended it,
@@ -2883,9 +2864,19 @@ type PickLine =
 // dialog is on screen. Fails with code "native_picker_unavailable" where the
 // system has no such dialog, "picker_busy" while one is already up.
 async function pickFile(options: PickFileOptions): Promise<string | null> {
+  return pickPath("/api/fs/pick", options);
+}
+
+// The system's own save-file dialog, as pickFile: the chosen path, or null
+// when cancelled.
+async function pickSavePath(options: PickSaveOptions): Promise<string | null> {
+  return pickPath("/api/fs/pick-save", options);
+}
+
+async function pickPath(url: string, options: PickFileOptions | PickSaveOptions): Promise<string | null> {
   setState({ filePickOpening: true });
   try {
-    const response = await serverFetch("/api/fs/pick", { method: "POST", body: JSON.stringify(options) });
+    const response = await serverFetch(url, { method: "POST", body: JSON.stringify(options) });
     if (!response.ok || response.body === null) {
       throw new ApiRequestError(appErrorFromBody(await response.json().catch(() => null), response.status));
     }
@@ -3000,17 +2991,18 @@ export const store = {
   skipRows,
   countStep,
   fetchDefinition,
-  exportNative,
+  startExport,
+  exportProgress,
+  stopExport,
+  saveFile,
+  revealFile,
+  downloadsDir,
+  pickSavePath,
   binaryCellRef,
-  readBinaryCell,
   writeBinaryCell,
   listBackgrounds,
   addBackground,
   removeBackground,
-  startDump,
-  dumpDownloadUrl,
-  dumpProgress,
-  stopDump,
   restoreSql,
   restoreProgress,
   stopRestore,

@@ -1,16 +1,17 @@
 // A binary cell's whole value (capabilities.binary_cells): downloaded as a
-// file, or replaced from typed text, hex, or a file dropped or pasted on the
-// dialog. Both stream through /api/sql/cell, so a value past what the grid
-// shows (a BLOB over 16 KiB shows only its size) still goes whole. Callers
+// file the server writes as a job, or replaced from typed text, hex, or a file
+// dropped or pasted on the dialog, streamed through /api/sql/cell. Either
+// way a value past what the grid shows (a BLOB over 16 KiB shows only its
+// size) goes whole. Callers
 // `binaryCellDialog({...})`; the one <BinaryCellDialogHost /> in App draws it.
 
 import { useEffect, useRef, useState } from "react";
-import { downloadBlob } from "../export";
 import { t, uiLocale } from "../i18n";
 import { store, type CellRef } from "../store";
 import { ErrorNotice, FieldError, fieldErrorProps } from "./ErrorNotice";
 import { Select } from "./Select";
 import { Gauge } from "./Gauge";
+import { saveSourceAs } from "./SaveLocation";
 
 export interface BinaryCellOptions {
   conn: string;
@@ -104,7 +105,7 @@ function BinaryCellModal({ options, onClose }: { options: BinaryCellOptions; onC
   const [file, setFile] = useState<File | null>(null);
   const [dragging, setDragging] = useState(false);
   // What runs now: its progress in bytes and, for an upload, the total.
-  const [busy, setBusy] = useState<{ kind: "download" | "upload"; done: number; total: number | null } | null>(
+  const [busy, setBusy] = useState<{ kind: "upload"; done: number; total: number | null } | null>(
     null,
   );
   const [error, setError] = useState<unknown>(null);
@@ -139,27 +140,17 @@ function BinaryCellModal({ options, onClose }: { options: BinaryCellOptions; onC
     return () => window.removeEventListener("keydown", onKeyDown, true);
   });
 
+  // The server writes the whole value where the user picks, as a job in
+  // the queue, so a large value never passes through the page.
   async function download(): Promise<void> {
-    const abort = new AbortController();
-    abortRef.current = abort;
     setError(null);
     setNotice(null);
-    setBusy({ kind: "download", done: 0, total: size });
     try {
-      const blob = await store.readBinaryCell(
-        conn,
-        cell,
-        (received) => setBusy({ kind: "download", done: received, total: size }),
-        abort.signal,
-      );
-      downloadBlob(fileName(cell), blob);
-      setNotice(t("{size}를 내려받았습니다", { size: bytesText(blob.size) }));
-    } catch (err) {
-      if (!abort.signal.aborted) {
-        setError(err);
+      if ((await saveSourceAs(conn, fileName(cell), { kind: "cell", cell }, t("셀 값 저장"))) !== null) {
+        setNotice(t("작업 큐에서 저장합니다"));
       }
-    } finally {
-      setBusy(null);
+    } catch (err) {
+      setError(err);
     }
   }
 
@@ -239,16 +230,9 @@ function BinaryCellModal({ options, onClose }: { options: BinaryCellOptions; onC
             <span className="spacer" />
             <button
               type="button"
-              className="gauge-host"
               disabled={busy !== null || shown === null}
-              aria-busy={busy?.kind === "download"}
               onClick={() => void download()}
             >
-              <Gauge
-                busy={busy?.kind === "download"}
-                value={busy?.kind === "download" && percent !== null ? percent / 100 : null}
-                outcome={error !== null ? "error" : "ok"}
-              />
               {t("전체 값 내려받기")}
             </button>
           </div>
@@ -318,7 +302,7 @@ function BinaryCellModal({ options, onClose }: { options: BinaryCellOptions; onC
                 <div className="job-bar-fill" style={{ width: `${percent ?? 5}%` }} />
               </div>
               <span className="helper">
-                {busy.kind === "download" ? t("받는 중") : t("보내는 중")} — {busy.done.toLocaleString(uiLocale())}
+                {t("보내는 중")} — {busy.done.toLocaleString(uiLocale())}
                 {busy.total !== null ? ` / ${busy.total.toLocaleString(uiLocale())}` : ""}
               </span>
             </div>

@@ -1,4 +1,5 @@
-//! Values as SQL literals, for the INSERTs a backup writes.
+//! Values as SQL literals, for the INSERTs an export or a backup writes
+//! (export_file).
 //!
 //! A port of the page's `toSqlInserts` (web/src/export.ts) with each engine's
 //! `stringLiteral`, `binaryLiteral`, `bareHexIsBinary`, `importLiteral` and
@@ -10,10 +11,7 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
 
-use tablepeek_engine::{batch_cell, sql_log::Dialect, Cell, QueryData};
-
-/// Rows to one INSERT statement, as the page writes them.
-const INSERT_CHUNK: usize = 1000;
+use tablepeek_engine::{sql_log::Dialect, Cell};
 
 /// Oracle takes a text literal of at most 4000 bytes; longer text (a CLOB's)
 /// goes in as TO_CLOB pieces joined with ||, each at most this many UTF-16
@@ -28,59 +26,6 @@ pub struct InsertColumn {
     pub quoted: String,
     pub binary: bool,
     pub declared: Option<String>,
-}
-
-/// Appends INSERT statements for every row of `data` to `out`, each statement followed by "\n":
-/// `INSERT INTO {target} ({quoted columns joined ", "}) VALUES\n  (v, v),\n  (v, v);` with up to
-/// 1000 rows per statement, or one row where `single_row`. `columns` are in the result's column
-/// order (same length as data.columns). Nothing for no rows or no columns.
-pub fn write_inserts(
-    out: &mut String,
-    dialect: Dialect,
-    target: &str,
-    columns: &[InsertColumn],
-    single_row: bool,
-    data: &QueryData,
-) {
-    if columns.is_empty() {
-        return;
-    }
-    let chunk_rows = if single_row { 1 } else { INSERT_CHUNK };
-    // Rows written to the statement open, 0 when none is.
-    let mut in_chunk = 0;
-    for batch in &data.batches {
-        for row in 0..batch.num_rows() {
-            if in_chunk == 0 {
-                out.push_str("INSERT INTO ");
-                out.push_str(target);
-                out.push_str(" (");
-                for (c, column) in columns.iter().enumerate() {
-                    if c > 0 {
-                        out.push_str(", ");
-                    }
-                    out.push_str(&column.quoted);
-                }
-                out.push_str(") VALUES\n  (");
-            } else {
-                out.push_str(",\n  (");
-            }
-            for (c, column) in columns.iter().enumerate() {
-                if c > 0 {
-                    out.push_str(", ");
-                }
-                literal(out, dialect, column, batch_cell(batch, c, row));
-            }
-            out.push(')');
-            in_chunk += 1;
-            if in_chunk == chunk_rows {
-                out.push_str(";\n");
-                in_chunk = 0;
-            }
-        }
-    }
-    if in_chunk > 0 {
-        out.push_str(";\n");
-    }
 }
 
 /// One value as a literal (exposed for tests and reuse).
@@ -251,7 +196,7 @@ fn quote_literal(out: &mut String, text: &str) {
     out.push('\'');
 }
 
-fn non_finite_text(value: f64) -> &'static str {
+pub(crate) fn non_finite_text(value: f64) -> &'static str {
     if value.is_nan() {
         "NaN"
     } else if value > 0.0 {
@@ -263,7 +208,7 @@ fn non_finite_text(value: f64) -> &'static str {
 
 /// A finite float as JavaScript's `String(number)` writes it: the shortest
 /// digits that read back the same, in exponent form from 1e21 and below 1e-6.
-fn js_number(out: &mut String, value: f64) {
+pub(crate) fn js_number(out: &mut String, value: f64) {
     if value == 0.0 {
         // -0 too.
         out.push('0');
@@ -319,7 +264,7 @@ fn js_number(out: &mut String, value: f64) {
 
 /// JavaScript's `String.prototype.trim`: its whitespace and line terminators,
 /// which take in U+FEFF but not U+0085.
-fn js_trim(text: &str) -> &str {
+pub(crate) fn js_trim(text: &str) -> &str {
     text.trim_matches(|c: char| c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}'))
 }
 
@@ -527,7 +472,6 @@ fn is_cql_number(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tablepeek_engine::Engine;
 
     fn column(binary: bool, declared: Option<&str>) -> InsertColumn {
         InsertColumn {
@@ -724,72 +668,5 @@ mod tests {
         assert_eq!(float(f64::MAX), "1.7976931348623157e+308");
         assert_eq!(float(5e-324), "5e-324");
         assert_eq!(float(123.456), "123.456");
-    }
-
-    async fn rows(sql: &str) -> QueryData {
-        let engine = Engine::open_demo(1).unwrap();
-        engine.query(sql, usize::MAX).await.unwrap()
-    }
-
-    fn inserts(single_row: bool, data: &QueryData) -> String {
-        let columns = vec![
-            InsertColumn {
-                quoted: "\"a\"".into(),
-                binary: false,
-                declared: None,
-            },
-            InsertColumn {
-                quoted: "\"b\"".into(),
-                binary: false,
-                declared: None,
-            },
-        ];
-        let mut out = String::new();
-        write_inserts(
-            &mut out,
-            Dialect::Postgres,
-            "\"t\"",
-            &columns,
-            single_row,
-            data,
-        );
-        out
-    }
-
-    fn series(rows: usize) -> String {
-        format!(
-            "WITH RECURSIVE s(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < {rows}) \
-             SELECT n AS a, 'v' || n AS b FROM s"
-        )
-    }
-
-    #[tokio::test]
-    async fn statements_chunk_by_a_thousand_rows() {
-        let two = rows("SELECT 1 AS a, 'x' AS b UNION ALL SELECT 2.5, NULL").await;
-        assert_eq!(
-            inserts(false, &two),
-            "INSERT INTO \"t\" (\"a\", \"b\") VALUES\n  (1, 'x'),\n  (2.5, NULL);\n"
-        );
-        assert_eq!(
-            inserts(true, &two),
-            "INSERT INTO \"t\" (\"a\", \"b\") VALUES\n  (1, 'x');\n\
-             INSERT INTO \"t\" (\"a\", \"b\") VALUES\n  (2.5, NULL);\n"
-        );
-
-        let thousand = inserts(false, &rows(&series(1000)).await);
-        assert_eq!(thousand.matches("INSERT INTO").count(), 1);
-        assert!(thousand.ends_with("  (1000, 'v1000');\n"));
-
-        let more = inserts(false, &rows(&series(1001)).await);
-        assert_eq!(more.matches("INSERT INTO").count(), 2);
-        assert!(more.contains(
-            "  (1000, 'v1000');\nINSERT INTO \"t\" (\"a\", \"b\") VALUES\n  (1001, 'v1001');\n"
-        ));
-
-        let none = rows("SELECT 1 AS a, 2 AS b WHERE 0").await;
-        assert_eq!(inserts(false, &none), "");
-        let mut out = String::new();
-        write_inserts(&mut out, Dialect::Postgres, "\"t\"", &[], false, &two);
-        assert_eq!(out, "");
     }
 }

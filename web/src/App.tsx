@@ -706,6 +706,9 @@ export default function App() {
   const pendingDumpRef = useRef<{ target: PickTarget; kind: "backup" | "restore" } | null>(null);
   const [jobsOpen, setJobsOpen] = useState(false);
   const [jobsRunning, setJobsRunning] = useState(0);
+  // Finished exports still listed: the queue's button stays to show where
+  // their files went.
+  const [jobsSaved, setJobsSaved] = useState(0);
   const [settings, setSettings] = useState<AppSettings>(() => getSettings());
   // Rows a query run fetches at most (Settings → Data).
   const maxRows = settings.maxRows;
@@ -820,9 +823,10 @@ export default function App() {
   );
   useEffect(
     () =>
-      subscribeJobs((jobs) =>
-        setJobsRunning(jobs.filter((job) => job.status === "running").length),
-      ),
+      subscribeJobs((jobs) => {
+        setJobsRunning(jobs.filter((job) => job.status === "running").length);
+        setJobsSaved(jobs.filter((job) => job.status === "done" && job.file !== undefined).length);
+      }),
     [],
   );
   useEffect(() => subscribeSettings(setSettings), []);
@@ -6518,7 +6522,7 @@ export default function App() {
               <PlusIcon size={12} />
             </button>
             <div className="tabbar-actions">
-              {jobsRunning > 0 ? (
+              {jobsRunning > 0 || jobsSaved > 0 ? (
                 <button
                   type="button"
                   className="icon-button tabbar-side tabbar-jobs"
@@ -6526,7 +6530,7 @@ export default function App() {
                   onClick={() => setJobsOpen(true)}
                 >
                   <JobsIcon size={13} />
-                  <RollingNumber className="toolbar-badge" value={jobsRunning} />
+                  {jobsRunning > 0 ? <RollingNumber className="toolbar-badge" value={jobsRunning} /> : null}
                 </button>
               ) : null}
               {/* An open transaction (BEGIN in the editor, or Run in transaction)

@@ -6,8 +6,10 @@
 //! - `window.open` of a server page (a connection in a new window) opens
 //!   another app window; anything else (an OIDC login, release notes) goes
 //!   to the system browser.
-//! - Downloads (exports, GridFS files) are saved to the Downloads folder
-//!   under the name the page gave, numbered when that name is taken.
+//! - A download the page starts is saved to the Downloads folder under the
+//!   name the page gave, numbered when that name is taken. The page's own
+//!   files (exports, saved keys, cells, GridFS files) don't come this way:
+//!   the server writes them where the user picked.
 //! - Files dropped on a window reach the page, which takes them as a browser
 //!   would (imports, cell values, uploads).
 //! - Windows are transparent, so the page decides how much of the desktop

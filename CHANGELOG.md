@@ -4,6 +4,19 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- **Choose where an export is saved.** Every export window (tables and query results, SQL backups, MongoDB, Elasticsearch and OpenSearch) shows the whole path the file goes to, lets you edit its name there, and **Change…** opens the system's save dialog. It starts in the Downloads folder, then in the last folder used. A file already there is replaced only after you agree. Saving a Redis key, a GridFS file, a binary cell, a collection's schema, exported connections or a saved query opens the save dialog too, instead of dropping the file in Downloads.
+- **Exports run in the job queue and can be stopped.** The queue shows what is being written, how many rows (documents, hits), how many bytes and how fast; it keeps going after its window closes, and Stop ends the read on the database. A finished export shows its path with **Show in Finder** (**Show in folder** elsewhere), and the queue's button stays in the tab bar until finished jobs are cleared.
+- **Gzip for CSV and JSON exports**, as SQL exports already had.
+
+### Changed
+
+- **Exports of any size.** The TablePeek server now reads an export's rows (documents, hits) once, straight from the database, and writes them to disk as they arrive, instead of the page gathering the whole file in memory and handing it to a download. A table of many gigabytes exports with flat memory and at the database's speed (12 million MySQL rows, 3.3 GB of CSV, in about 15 seconds on a laptop), with no row limit (a query result, a view or a table without a key was cut off at 500,000 rows) and no time limit (a large export failed with "데이터 응답 시간이 초과되었습니다").
+- **The page keeps working during a table export.** Tables and data tabs are read on a connection of the export's own, so queries and edits on the same connection no longer wait for the export. A query re-run for all its rows still uses the page's connection, which it may depend on.
+- **No partial files.** An export is written as `name.part` and takes its name only once all of it is on disk; a failure or Stop removes it.
+- **Several Excel items go into one workbook**, a sheet each, instead of a zip of workbooks.
+
 ## [0.17.0] - 2026-11-26
 
 Selected text is easy to see again in every editor, and its colour can be picked.
