@@ -4,6 +4,10 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-01
+
+Exports and backups read table structures side by side, about five times faster over a slow link.
+
 ### Changed
 
 - **Exports and backups read table structures about five times faster.** Before writing, an export reads every table's columns and `CREATE TABLE`, a handful of queries a table. They were read one table at a time on the page's connection, so over a slow link (a cloud SQL proxy, an SSH tunnel) a hundred tables took tens of seconds; now the server reads them on up to six connections at once (the extra ones close when done). Measured with 30 ms between TablePeek and MySQL: 103 tables in 4.5 s instead of 25 s.
@@ -390,7 +394,8 @@ The first versioned release of TablePeek: a local-first database client with a R
 - **Releases.** Prebuilt archives for macOS (Apple silicon and Intel), Linux (x86_64 and aarch64), and Windows (x86_64) on GitHub Releases with `SHA256SUMS`, beside source builds.
 - **Version and updates.** `tablepeek --version` and `GET /api/version` report the version, commit, build kind (release or source), and target. An in-app notice says when a newer stable release is out, with a link to its notes, update steps for release and source installs, and "skip this version". GitHub Releases is checked at most once a day and nothing is shown when offline. Turn the check off under Settings > General or with `TABLEPEEK_NO_UPDATE_CHECK=1`; `TABLEPEEK_UPDATE_URL` points it at another endpoint.
 
-[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.19.1...HEAD
+[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.19.2...HEAD
+[0.19.2]: https://github.com/Extransload/TablePeek/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/Extransload/TablePeek/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/Extransload/TablePeek/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/Extransload/TablePeek/compare/v0.17.0...v0.18.0
