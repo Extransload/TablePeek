@@ -13,7 +13,7 @@ import { getSettings } from "../settings";
 import { store, type EngineMeta, type ExportItemPlan, type TableDetail } from "../store";
 import { ErrorNotice, notifyError } from "./ErrorNotice";
 import { FolderIcon, StopIcon } from "./icons";
-import { joinPath, SaveLocation, startServerExport, useSaveFolder } from "./SaveLocation";
+import { beginServerExport, joinPath, RAW_CSV, SaveLocation, useSaveFolder } from "./SaveLocation";
 import { Select } from "./Select";
 import { SqlPreview } from "./SqlEditor";
 
@@ -69,8 +69,6 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
   // per statement, and a failure or a stop rolls it all back.
   const [restoreInOne, setRestoreInOne] = useState(false);
   const transactional = capabilitiesOf(meta)?.transactions !== "none";
-  // The backup's plan is being laid out (structures read) and handed over.
-  const [backupStarting, setBackupStarting] = useState(false);
   const [folder, setFolder] = useSaveFolder();
   const [opened] = useState(() => new Date());
   // null: the suggested name.
@@ -158,24 +156,28 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
       setError(t("가져오기가 진행 중입니다. 끝난 뒤 다시 실행하세요."));
       return;
     }
-    setBusy(true);
-    setBackupStarting(true);
-    setError(null);
-    setInfo(null);
+    // The export dock shows it from here, the reading of every table's
+    // structure included; this window's work is done.
+    const path = joinPath(folder, `${backupName.trim()}.sql`);
+    const planning = beginServerExport(t("백업"), path, tables.length);
+    onClose();
     try {
       // Structures first: tables go parents first, so creates and inserts find
       // what they reference; each table's indexes follow its rows, and foreign
-      // keys are added after all the rows (the servers' CREATE TABLE text has
-      // neither; SQLite's carries both).
+      // keys are added after all the rows (unless CREATE TABLE carries them,
+      // as SQLite's and MySQL's do).
       const details = new Map<string, TableDetail>();
       const failures = new Map<string, unknown>();
-      for (const table of tables) {
+      for (const [index, table] of tables.entries()) {
+        planning.signal.throwIfAborted();
+        planning.prepare(index, tables.length, table);
         try {
           details.set(table, await store.fetchTableDetail(conn, table));
         } catch (err) {
           failures.set(table, err);
         }
       }
+      planning.signal.throwIfAborted();
       const keysAfter = includeDdl && !dialect.keysInCreate;
       // The engine pages by the server's token: its rows come in its own
       // order, not the key's.
@@ -277,41 +279,19 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
       } else {
         last.before = last.before.slice(0, -1);
       }
-      const id = await startServerExport(
-        conn,
-        {
-          path: joinPath(folder, `${backupName.trim()}.sql`),
-          overwrite: false,
-          format: "sql",
-          gzip: false,
-          csv: {
-            header: true,
-            bom: false,
-            delimiter: ",",
-            quote: '"',
-            line_break: "\r\n",
-            decimal: ".",
-            null_as_empty: true,
-            line_break_as_space: false,
-          },
-          native: null,
-          head,
-          tail,
-          items: plan,
-        },
-        t("백업"),
-      );
-      // Followed in the jobs queue from here on.
-      if (id !== null && mountedRef.current) {
-        onClose();
-      }
+      await planning.start(conn, {
+        path,
+        overwrite: false,
+        format: "sql",
+        gzip: false,
+        csv: RAW_CSV,
+        native: null,
+        head,
+        tail,
+        items: plan,
+      });
     } catch (err) {
-      report(errorOf(err, t("백업에 실패했습니다")), true);
-    } finally {
-      if (mountedRef.current) {
-        setBusy(false);
-        setBackupStarting(false);
-      }
+      planning.fail(err);
     }
   }
 
@@ -557,7 +537,6 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
                     <span>{t("데이터 (INSERT)")}</span>
                   </label>
                 </div>
-                {backupStarting ? <p className="helper">{t("테이블 구조를 읽는 중…")}</p> : null}
               </section>
               <section className="export-section">
                 <SaveLocation

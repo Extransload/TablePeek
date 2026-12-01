@@ -4,6 +4,10 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Fixed
+
+- **An export shows from the moment you press Export.** Before the server started writing, the window read every table's structure (columns, `CREATE TABLE`) one by one, and for a database of a hundred tables it sat for many seconds with only Stop and "Continue in background" and the statements scrolling by in the console. The window now closes at once and the card at the bottom right shows "Reading structures 23/103 · users" with a bar, then the rows as they are written; Stop works during that step too. The same goes for SQL backups, and MongoDB, Elasticsearch and OpenSearch exports.
+
 ## [0.19.0] - 2026-12-01
 
 Export progress you can watch live, exports of large rows that stay light, and MySQL backups that restore.

@@ -173,11 +173,10 @@ export function ExportDialog(props: ExportDialogProps) {
           },
         ],
       };
-      const id = await startServerExport(host.conn, plan, format === "dump" ? t("덤프") : t("내보내기"));
-      if (id !== null) {
-        onClose();
-        return;
-      }
+      // The export dock follows it from here, failures included.
+      void startServerExport(host.conn, plan, format === "dump" ? t("덤프") : t("내보내기"));
+      onClose();
+      return;
     } catch (err) {
       setError(err);
     }

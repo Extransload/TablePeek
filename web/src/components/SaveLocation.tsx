@@ -1,8 +1,16 @@
 import { useEffect, useState } from "react";
-import { addSample, advanceExport, formatDuration, initialExport, type ExportLive, type ExportSample } from "../exportLive";
+import {
+  addSample,
+  advanceExport,
+  formatDuration,
+  initialExport,
+  preparingExport,
+  type ExportLive,
+  type ExportSample,
+} from "../exportLive";
 import { formatBytes } from "../format";
 import { t } from "../i18n";
-import { startJob, type JobHandle } from "../jobs";
+import { cancelJob, startJob, type JobHandle } from "../jobs";
 import * as uiState from "../persist";
 import { ApiRequestError, store, type ExportItemSource, type ExportPlan } from "../store";
 import { confirmDialog } from "./ConfirmDialog";
@@ -204,12 +212,12 @@ export async function saveBlobAs(name: string, blob: Blob): Promise<string | nul
 }
 
 // A file the server reads from the database (a key's value, a GridFS file,
-// a binary cell), written by the server where the user picks, as a job in
-// the queue. Resolves to the job's id, or null when cancelled.
-export async function saveSourceAs(conn: string, name: string, source: ExportItemSource, label: string): Promise<string | null> {
+// a binary cell), written by the server where the user picks, followed in
+// the export dock. Resolves to whether it started (false when cancelled).
+export async function saveSourceAs(conn: string, name: string, source: ExportItemSource, label: string): Promise<boolean> {
   const path = await askSavePath(name);
   if (path === null) {
-    return null;
+    return false;
   }
   return startServerExport(
     conn,
@@ -255,35 +263,85 @@ export const RAW_CSV: ExportPlan["csv"] = {
   line_break_as_space: false,
 };
 
-// Hands the server an export to write and follows it as a job, shown in the
-// export dock and the jobs queue after the window that started it closes.
-// Resolves to the job's id, or null when the user would not replace an
-// existing file.
-export async function startServerExport(conn: string, plan: ExportPlan, label: string): Promise<string | null> {
-  let started: { id: string; path: string };
-  try {
-    started = await store.startExport(conn, confirmedByDialog.has(plan.path) ? { ...plan, overwrite: true } : plan);
-  } catch (err) {
-    if (!isFileExists(err) || !(await confirmOverwrite(plan.path))) {
-      if (isFileExists(err)) {
-        return null;
-      }
-      throw err;
-    }
-    started = await store.startExport(conn, { ...plan, overwrite: true });
-  }
-  rememberFolder(started.path);
-  const { id, path } = started;
+// An export that shows in the dock from the moment it is asked for, while
+// the page still plans it (reads each table's structure), then follows the
+// server's progress once `start` hands it over.
+export interface PendingExport {
+  // Aborted when the user stops it during planning.
+  readonly signal: AbortSignal;
+  // Planning step `done` of `total`, on `item`.
+  prepare(done: number, total: number, item: string | null): void;
+  // Hands the plan to the server: false when the user would not replace an
+  // existing file or stopped it meanwhile.
+  start(conn: string, plan: ExportPlan): Promise<boolean>;
+  // Planning failed: the dock shows why.
+  fail(error: unknown): void;
+}
+
+export function beginServerExport(label: string, path: string, items: number, countsRows = true): PendingExport {
   const file = splitPath(path).file;
-  // The dock shows the export from here, as the window that started it closes.
-  const live = initialExport(path, file, plan);
-  const job = startJob(label, file, 0, {
-    cancellable: true,
-    onCancel: () => void store.stopExport(conn, id).catch(() => undefined),
-    export: live,
-  });
-  void followExport(conn, id, job, live);
-  return job.id;
+  const began = Date.now();
+  let live = preparingExport(path, file, items, countsRows);
+  const job = startJob(label, file, 0, { cancellable: true, export: live });
+  return {
+    signal: job.signal,
+    prepare(done, total, item) {
+      live = { ...live, items: total, preparing: { done, total, item }, preparedMs: Date.now() - began };
+      job.setExport(live);
+    },
+    async start(conn, plan) {
+      if (job.signal.aborted) {
+        return false;
+      }
+      live = { ...live, preparing: { done: items, total: items, item: null }, preparedMs: Date.now() - began };
+      job.setExport(live);
+      let started: { id: string; path: string };
+      try {
+        started = await store.startExport(conn, confirmedByDialog.has(plan.path) ? { ...plan, overwrite: true } : plan);
+      } catch (err) {
+        if (!isFileExists(err)) {
+          throw err;
+        }
+        if (!(await confirmOverwrite(plan.path))) {
+          cancelJob(job.id);
+          return false;
+        }
+        started = await store.startExport(conn, { ...plan, overwrite: true });
+      }
+      const stop = () => void store.stopExport(conn, started.id).catch(() => undefined);
+      if (job.signal.aborted) {
+        // Stopped while the server was taking it.
+        stop();
+        return false;
+      }
+      job.setCancelHook(stop);
+      rememberFolder(started.path);
+      live = initialExport(started.path, splitPath(started.path).file, plan, Date.now() - began);
+      job.setExport(live);
+      void followExport(conn, started.id, job, live);
+      return true;
+    },
+    fail(error) {
+      if (job.signal.aborted) {
+        return;
+      }
+      const message = error instanceof Error && error.message ? error.message : t("내보내기에 실패했습니다");
+      job.fail(message);
+      announceEnd(live, message);
+    },
+  };
+}
+
+// An export planned already (a single source, a document query): the dock
+// shows it from here. Resolves to whether the server took it.
+export async function startServerExport(conn: string, plan: ExportPlan, label: string): Promise<boolean> {
+  const pending = beginServerExport(label, plan.path, plan.items.length, plan.format !== "raw");
+  try {
+    return await pending.start(conn, plan);
+  } catch (err) {
+    pending.fail(err);
+    return false;
+  }
 }
 
 // Tells the system an export ended, when the user may not be looking at the
@@ -293,7 +351,10 @@ function announceEnd(live: ExportLive, error: string | null): void {
     return;
   }
   const title = error === null ? t("내보내기 완료") : t("내보내기 실패");
-  const body = error === null ? [live.file, formatBytes(live.bytes) ?? "", formatDuration(live.elapsedMs)] : [live.file, error];
+  const body =
+    error === null
+      ? [live.file, formatBytes(live.bytes) ?? "", formatDuration(live.elapsedMs + live.preparedMs)]
+      : [live.file, error];
   void store.notify(title, body.join(" · ")).catch(() => undefined);
 }
 

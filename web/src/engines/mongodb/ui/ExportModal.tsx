@@ -5,7 +5,7 @@
 // picked from a sample of the result: nested documents spread to dotted
 // paths, arrays are written as JSON text.
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Select } from "../../../components/Select";
 import { Spinner } from "../../../components/Spinner";
 import { joinPath, SaveLocation, startServerExport, useSaveFolder } from "../../../components/SaveLocation";
@@ -76,17 +76,7 @@ export function ExportModal(props: ExportModalProps) {
   const [fileName, setFileName] = useState<string | null>(null);
   const [folder, setFolder] = useSaveFolder();
   const [error, setError] = useState<string | null>(null);
-  // The job is being handed to the server.
-  const [running, setRunning] = useState(false);
-  const mountedRef = useRef(true);
   const active = useMemo((): ExportSource => (whole ? { kind: "find", filter: new Map(), projection: null, sort: null, limit: null } : source), [whole, source]);
-
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
 
   // How many documents to expect (a find only; a pipeline's size is known at its end).
   useEffect(() => {
@@ -164,7 +154,7 @@ export function ExportModal(props: ExportModalProps) {
   const problem = format === "csv" && fields !== null && columns.length === 0 ? t("CSV에 쓸 필드를 하나 이상 고르세요") : null;
 
   const run = async () => {
-    if (running || problem !== null || folder === null || base.trim() === "" || (format === "csv" && fields === null)) {
+    if (problem !== null || folder === null || base.trim() === "" || (format === "csv" && fields === null)) {
       return;
     }
     let request: ExportRequest;
@@ -213,23 +203,9 @@ export function ExportModal(props: ExportModalProps) {
         },
       ],
     };
-    setError(null);
-    setRunning(true);
-    try {
-      const id = await startServerExport(ns.conn, plan, t("내보내기"));
-      // Followed in the jobs queue from here on.
-      if (id !== null && mountedRef.current) {
-        onClose();
-      }
-    } catch (err) {
-      if (mountedRef.current) {
-        setError(errorText(err));
-      }
-    } finally {
-      if (mountedRef.current) {
-        setRunning(false);
-      }
-    }
+    // The export dock follows it from here, failures included.
+    void startServerExport(ns.conn, plan, t("내보내기"));
+    onClose();
   };
 
   return (
@@ -237,7 +213,7 @@ export function ExportModal(props: ExportModalProps) {
       title={t("내보내기")}
       path={`${ns.db}.${ns.coll}`}
       className="mg-export-modal"
-      busy={running}
+      busy={false}
       onClose={onClose}
       foot={
         <>
@@ -248,11 +224,9 @@ export function ExportModal(props: ExportModalProps) {
           <button
             type="button"
             className="primary"
-            disabled={running || problem !== null || folder === null || base.trim() === "" || (format === "csv" && fields === null)}
-            aria-busy={running}
+            disabled={problem !== null || folder === null || base.trim() === "" || (format === "csv" && fields === null)}
             onClick={() => void run()}
           >
-            {running ? <Spinner size={12} /> : null}
             {t("내보내기")}
           </button>
         </>
@@ -261,11 +235,11 @@ export function ExportModal(props: ExportModalProps) {
       {narrowed(source) ? (
         <div className="mg-checks mg-col" role="radiogroup" aria-label={t("범위")}>
           <label>
-            <input type="radio" name="mg-export-scope" checked={!whole} disabled={running} onChange={() => setWhole(false)} />
+            <input type="radio" name="mg-export-scope" checked={!whole} onChange={() => setWhole(false)} />
             {source.kind === "aggregate" ? t("집계 결과") : t("지금 쿼리 결과")}
           </label>
           <label>
-            <input type="radio" name="mg-export-scope" checked={whole} disabled={running} onChange={() => setWhole(true)} />
+            <input type="radio" name="mg-export-scope" checked={whole} onChange={() => setWhole(true)} />
             {t("컬렉션 전체")}
           </label>
         </div>
@@ -273,7 +247,7 @@ export function ExportModal(props: ExportModalProps) {
       <div className="mg-form-grid">
         <label className="mg-form-row">
           <span className="mg-form-label">{t("형식")}</span>
-          <Select className="mg-input" disabled={running} value={format} onChange={(event) => setFormat(event.target.value as ExportFileFormat)}>
+          <Select className="mg-input" value={format} onChange={(event) => setFormat(event.target.value as ExportFileFormat)}>
             {FORMATS.map((f) => (
               <option key={f.value} value={f.value}>
                 {t(f.label)}
@@ -284,7 +258,7 @@ export function ExportModal(props: ExportModalProps) {
         {format !== "csv" ? (
           <label className="mg-form-row">
             <span className="mg-form-label">Extended JSON</span>
-            <Select className="mg-input" disabled={running} value={relaxed ? "relaxed" : "canonical"} onChange={(event) => setRelaxed(event.target.value === "relaxed")}>
+            <Select className="mg-input" value={relaxed ? "relaxed" : "canonical"} onChange={(event) => setRelaxed(event.target.value === "relaxed")}>
               <option value="relaxed">{t("완화 (relaxed) — 수와 날짜를 읽기 쉽게")}</option>
               <option value="canonical">{t("canonical — 타입을 그대로 (Int64·Decimal128·Double)")}</option>
             </Select>
@@ -296,10 +270,10 @@ export function ExportModal(props: ExportModalProps) {
           <div className="mg-export-fieldhead">
             <span className="mg-form-label">{fields === null ? t("필드를 표본에서 찾는 중…") : t("필드 (앞 {count}건 표본에서 {fields}개)", { count: SAMPLE, fields: fields.length })}</span>
             <span className="spacer" />
-            <button type="button" className="mg-qbtn" disabled={running || fields === null} onClick={() => setPicked(new Set(fields ?? []))}>
+            <button type="button" className="mg-qbtn" disabled={fields === null} onClick={() => setPicked(new Set(fields ?? []))}>
               {t("모두")}
             </button>
-            <button type="button" className="mg-qbtn" disabled={running || fields === null} onClick={() => setPicked(new Set())}>
+            <button type="button" className="mg-qbtn" disabled={fields === null} onClick={() => setPicked(new Set())}>
               {t("없음")}
             </button>
           </div>
@@ -310,7 +284,6 @@ export function ExportModal(props: ExportModalProps) {
                 <input
                   type="checkbox"
                   checked={picked.has(f)}
-                  disabled={running}
                   onChange={(event) => {
                     const next = new Set(picked);
                     if (event.target.checked) {
@@ -327,16 +300,16 @@ export function ExportModal(props: ExportModalProps) {
           </div>
           <label className="mg-form-row">
             <span className="mg-form-label">{t("표본에 없는 필드 더하기 (쉼표로 구분, 점 경로)")}</span>
-            <input type="text" className="mg-input mono" spellCheck={false} disabled={running} value={extra} onChange={(event) => setExtra(event.target.value)} />
+            <input type="text" className="mg-input mono" spellCheck={false} value={extra} onChange={(event) => setExtra(event.target.value)} />
           </label>
         </>
       ) : null}
       <CommandPreview command={command} problem={problem} />
       <label className="check-row">
-        <input type="checkbox" checked={gzip} disabled={running} onChange={(event) => setGzip(event.target.checked)} />
+        <input type="checkbox" checked={gzip} onChange={(event) => setGzip(event.target.checked)} />
         <span>{`${t("Gzip으로 압축")} (.${format}.gz)`}</span>
       </label>
-      <SaveLocation folder={folder} name={base} extension={extension} disabled={running} onFolder={setFolder} onName={setFileName} />
+      <SaveLocation folder={folder} name={base} extension={extension} disabled={false} onFolder={setFolder} onName={setFileName} />
       {expected !== null ? <span className="panel-dim">{t("문서 {count}개를 내보냅니다", { count: expected.toLocaleString(uiLocale()) })}</span> : null}
       <Failure error={error} />
     </AdminModal>

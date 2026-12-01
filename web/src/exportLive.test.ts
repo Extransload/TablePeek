@@ -65,20 +65,27 @@ describe("export rates and time left", () => {
   it("has no time left or bar fill without an estimate", () => {
     const rates = ratesOf(poll([{ at: 0, rows: 0, bytes: 0 }], 0, 20, 500));
     expect(etaOf(10_000, null, rates)).toBeNull();
-    expect(exportFraction({ rows: 10_000, expected: null, waiting: false })).toBeNull();
+    expect(exportFraction({ rows: 10_000, expected: null, waiting: false, preparing: null })).toBeNull();
   });
 
   it("caps the bar and drops the time left once rows pass the estimate", () => {
     const rates = ratesOf(poll([{ at: 0, rows: 0, bytes: 0 }], 0, 20, 500));
     expect(etaOf(120_000, 100_000, rates)).toBeNull();
-    expect(exportFraction({ rows: 120_000, expected: 100_000, waiting: false })).toBe(0.99);
-    expect(exportFraction({ rows: 25_000, expected: 100_000, waiting: false })).toBe(0.25);
+    expect(exportFraction({ rows: 120_000, expected: 100_000, waiting: false, preparing: null })).toBe(0.99);
+    expect(exportFraction({ rows: 25_000, expected: 100_000, waiting: false, preparing: null })).toBe(0.25);
   });
 
   it("has no bar fill while the database prepares the first rows", () => {
-    expect(exportFraction({ rows: 0, expected: 100_000, waiting: true })).toBeNull();
+    expect(exportFraction({ rows: 0, expected: 100_000, waiting: true, preparing: null })).toBeNull();
     // A later item's wait keeps what the earlier ones filled.
-    expect(exportFraction({ rows: 50_000, expected: 100_000, waiting: true })).toBe(0.5);
+    expect(exportFraction({ rows: 50_000, expected: 100_000, waiting: true, preparing: null })).toBe(0.5);
+  });
+
+  it("fills the bar by tables read while the page plans the export", () => {
+    const planning = { rows: 0, expected: null, waiting: false };
+    expect(exportFraction({ ...planning, preparing: { done: 23, total: 100, item: "users" } })).toBe(0.23);
+    // Every structure read, the plan on its way to the server: not full yet.
+    expect(exportFraction({ ...planning, preparing: { done: 100, total: 100, item: null } })).toBe(0.99);
   });
 });
 

@@ -165,7 +165,7 @@ function ExportCard({ job, collapsed, onCollapse, onDismiss }: ExportCardProps) 
         {running ? (
           <>
             <span className="export-card-time dim" title={t("경과 시간")}>
-              {formatDuration(live.elapsedMs)}
+              {formatDuration(live.elapsedMs + live.preparedMs)}
             </span>
             <button
               type="button"

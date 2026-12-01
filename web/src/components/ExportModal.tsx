@@ -49,7 +49,7 @@ import { XlsxWriter } from "../xlsx";
 import { ZipWriter } from "../zip";
 import { ErrorNotice, notifyError } from "./ErrorNotice";
 import { SearchIcon } from "./icons";
-import { joinPath, SaveLocation, savePageFile, startServerExport, useSaveFolder } from "./SaveLocation";
+import { beginServerExport, joinPath, SaveLocation, savePageFile, useSaveFolder, type PendingExport } from "./SaveLocation";
 import { Select } from "./Select";
 
 export interface ExportResultEntry {
@@ -555,11 +555,14 @@ async function tableSections(
   items: Item[],
   flags: ItemFlags[],
   columns: string[] | null,
+  planning?: Pick<PendingExport, "prepare" | "signal">,
 ): Promise<Section[]> {
   const sql = format === "sql";
   const sections: Section[] = [];
   const foreign = new Map<string, TableDetailForeignKey[]>();
   for (const [index, item] of items.entries()) {
+    planning?.signal.throwIfAborted();
+    planning?.prepare(index, items.length, item.name);
     const flag = flags[index];
     const detail = item.kind === "table" ? await detailOrNull(conn, item.name) : null;
     const keys = detail?.foreign_keys ?? [];
@@ -629,9 +632,12 @@ async function resultSections(
   entries: ResultPick[],
   tab: DataTab | null,
   server: boolean,
+  planning?: Pick<PendingExport, "prepare" | "signal">,
 ): Promise<Section[]> {
   const sections: Section[] = [];
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
+    planning?.signal.throwIfAborted();
+    planning?.prepare(index, entries.length, entry.label);
     const source = entry.result.meta.sourceTable;
     const detail = source === null ? null : await detailOrNull(conn, source);
     const columns = entry.result.meta.columns;
@@ -696,8 +702,6 @@ export function ExportModal({ target, meta, dialect, onClose, onRefreshSchema }:
   const [fileName, setFileName] = useState<string | null>(null);
   const [folder, setFolder] = useSaveFolder();
   const [jobId, setJobId] = useState<string | null>(null);
-  // The export's plan is being laid out (structures read) and handed over.
-  const [starting, setStarting] = useState(false);
   const [job, setJob] = useState<Job | null>(null);
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
@@ -728,7 +732,7 @@ export function ExportModal({ target, meta, dialect, onClose, onRefreshSchema }:
     return new Set(columns.flatMap((name, index) => (identity.includes(name) ? [index] : [])));
   });
 
-  const running = jobId !== null || starting;
+  const running = jobId !== null;
   const columnPick = target.mode === "tables" && target.columnPick;
   const pickedTable = target.mode === "tables" ? (target.picked[0] ?? null) : null;
 
@@ -937,36 +941,24 @@ export function ExportModal({ target, meta, dialect, onClose, onRefreshSchema }:
     };
     setError(null);
     if (server) {
-      setStarting(true);
+      // The export dock shows it from here, the plan's reading of every
+      // table's structure included; this window's work is done.
+      const picks = resultPicks();
+      const planning = beginServerExport(t("내보내기"), path, target.mode === "tables" ? chosen.length : picks.length, true);
+      const picked = columnPick && fields !== null && pick !== null ? pick.map((index) => fields[index]) : null;
+      const items = chosen;
+      const itemFlags = chosen.map(flagsOf);
+      onClose();
       try {
         const sections =
           target.mode === "tables"
-            ? await tableSections(
-                conn,
-                dialect,
-                format,
-                chosen,
-                chosen.map(flagsOf),
-                columnPick && fields !== null && pick !== null ? pick.map((index) => fields[index]) : null,
-              )
-            : await resultSections(conn, dialect, resultPicks(), every ? null : dataTab, true);
+            ? await tableSections(conn, dialect, format, items, itemFlags, picked, planning)
+            : await resultSections(conn, dialect, picks, every ? null : dataTab, true, planning);
+        planning.signal.throwIfAborted();
         const sql = format === "sql" ? await sqlText(setup, sections) : null;
-        const id = await startServerExport(conn, serverPlan(setup, sections, sql, path), t("내보내기"));
-        // Followed in the jobs queue from here on.
-        if (id !== null && mountedRef.current) {
-          onClose();
-        }
+        await planning.start(conn, serverPlan(setup, sections, sql, path));
       } catch (err) {
-        const message = errorOf(err, t("내보내기에 실패했습니다"));
-        if (mountedRef.current) {
-          setError(message);
-        } else {
-          notifyError(message);
-        }
-      } finally {
-        if (mountedRef.current) {
-          setStarting(false);
-        }
+        planning.fail(err);
       }
       return;
     }

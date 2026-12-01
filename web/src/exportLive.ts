@@ -31,6 +31,11 @@ export interface ExportLive {
   // Approximate: from the estimate and the current speed.
   etaMs: number | null;
   error: ApiRequestError | null;
+  // Before the server has it: the page reads each item's structure (the
+  // columns, the CREATE TABLE) to plan the file, one item at a time.
+  preparing: { done: number; total: number; item: string | null } | null;
+  // How long that took, on the page's clock: part of the export's time.
+  preparedMs: number;
 }
 
 // One look at a running export, on the server's clock.
@@ -61,7 +66,34 @@ const RUNNING_CAP = 0.99;
 // says so; shorter waits (every item has one) would only flicker.
 export const WAIT_NOTICE_MS = 1000;
 
-export function initialExport(path: string, file: string, plan: ExportPlan): ExportLive {
+// An export the page is still planning: shown at once, before the server
+// has anything to report.
+export function preparingExport(path: string, file: string, total: number, countsRows: boolean): ExportLive {
+  return {
+    path,
+    file,
+    state: "running",
+    item: null,
+    itemIndex: 0,
+    items: total,
+    rows: 0,
+    expected: null,
+    countsRows,
+    waiting: false,
+    waitingSince: null,
+    elapsedMs: 0,
+    bytes: 0,
+    rowsPerSec: null,
+    bytesPerSec: null,
+    etaMs: null,
+    error: null,
+    preparing: { done: 0, total, item: null },
+    preparedMs: 0,
+  };
+}
+
+// The server has the export from here; `preparedMs` is how long planning took.
+export function initialExport(path: string, file: string, plan: ExportPlan, preparedMs = 0): ExportLive {
   const estimates = plan.items.map((item) => item.expected_rows);
   return {
     path,
@@ -81,6 +113,8 @@ export function initialExport(path: string, file: string, plan: ExportPlan): Exp
     bytesPerSec: null,
     etaMs: null,
     error: null,
+    preparing: null,
+    preparedMs,
   };
 }
 
@@ -124,7 +158,10 @@ export function etaOf(rows: number, expected: number | null, rates: ExportRates)
 
 // How full the bar of a running export is; null for one that can't say
 // (no estimate, or no row yet while the database prepares the first ones).
-export function exportFraction(live: Pick<ExportLive, "rows" | "expected" | "waiting">): number | null {
+export function exportFraction(live: Pick<ExportLive, "rows" | "expected" | "waiting" | "preparing">): number | null {
+  if (live.preparing !== null) {
+    return live.preparing.total > 0 ? Math.min(RUNNING_CAP, live.preparing.done / live.preparing.total) : null;
+  }
   if (live.expected === null || live.expected <= 0 || (live.waiting && live.rows === 0)) {
     return null;
   }
@@ -197,9 +234,12 @@ export function formatRows(rows: number): string {
 // The figures of an export, joined with " · " on screen: rows, size, speed
 // and time left while it runs; rows, size and how long it took once done.
 export function exportFigures(live: ExportLive, running: boolean): string[] {
+  if (live.preparing !== null) {
+    return [];
+  }
   const figures = [...(live.countsRows ? [formatRows(live.rows)] : []), formatBytes(live.bytes) ?? ""];
   if (!running) {
-    return [...figures, formatDuration(live.elapsedMs)];
+    return [...figures, formatDuration(live.elapsedMs + live.preparedMs)];
   }
   return [
     ...figures,
@@ -210,6 +250,18 @@ export function exportFigures(live: ExportLive, running: boolean): string[] {
 
 // "항목 3/42 · users" for an export of several items; null for one.
 export function exportItemLine(live: ExportLive): string | null {
+  if (live.preparing !== null) {
+    const { done, total, item } = live.preparing;
+    // No item: the page is only handing the plan over.
+    if (item === null) {
+      return t("준비 중…");
+    }
+    const step = t("구조 읽는 중 {index}/{count}", {
+      index: Math.min(done + 1, total).toLocaleString(uiLocale()),
+      count: total.toLocaleString(uiLocale()),
+    });
+    return `${step} · ${item}`;
+  }
   if (live.items <= 1) {
     return null;
   }

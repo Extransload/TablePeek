@@ -146,7 +146,7 @@ function BinaryCellModal({ options, onClose }: { options: BinaryCellOptions; onC
     setError(null);
     setNotice(null);
     try {
-      if ((await saveSourceAs(conn, fileName(cell), { kind: "cell", cell }, t("셀 값 저장"))) !== null) {
+      if (await saveSourceAs(conn, fileName(cell), { kind: "cell", cell }, t("셀 값 저장"))) {
         setNotice(t("작업 큐에서 저장합니다"));
       }
     } catch (err) {

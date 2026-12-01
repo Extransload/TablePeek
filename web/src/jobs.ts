@@ -34,6 +34,9 @@ export interface JobHandle {
   // offering it, and a stop asked for now is ignored.
   setCancellable(cancellable: boolean): void;
   setExport(live: ExportLive): void;
+  // What a stop also does, once the work knows (the server's id of an
+  // export that was still being planned when the job began).
+  setCancelHook(hook: () => void): void;
   finish(file?: string): void;
   fail(message: string): void;
 }
@@ -126,6 +129,11 @@ export function startJob(label: string, detail: string, total: number, options: 
     setCancellable(cancellable) {
       if (patchRunning(id, (entry) => ({ ...entry, cancellable }))) {
         emit();
+      }
+    },
+    setCancelHook(hook) {
+      if (controllers.has(id)) {
+        cancelHooks.set(id, hook);
       }
     },
     setExport(live) {

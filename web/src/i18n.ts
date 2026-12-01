@@ -1253,8 +1253,6 @@ const EN: Record<string, string> = {
   "생성: {time}": "Created: {time}",
   "{table}: 건너뜀 ({reason})": "{table}: skipped ({reason})",
   "구조를 불러오지 못했습니다": "Couldn't load the structure",
-  "백업에 실패했습니다": "Backup failed",
-  "테이블 구조를 읽는 중…": "Reading table structures…",
   "복원": "Restore",
   "{count}개 문장을 실행했습니다": "Ran {count} statements",
   "복원에 실패했습니다": "Restore failed",
@@ -1679,6 +1677,8 @@ const EN: Record<string, string> = {
   "내보내기 실패": "Export failed",
   "약 {time} 남음": "About {time} left",
   "항목 {index}/{count}": "Item {index}/{count}",
+  "구조 읽는 중 {index}/{count}": "Reading structures {index}/{count}",
+  "준비 중…": "Preparing…",
   "예상 {count}행: 테이블 통계로 어림한 값이라 실제와 다를 수 있습니다":
     "Expected {count} rows: estimated from table statistics, so the real count may differ",
   "데이터베이스가 첫 행을 준비하는 중… {time}": "The database is preparing the first rows… {time}",
