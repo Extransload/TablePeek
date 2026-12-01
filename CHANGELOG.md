@@ -4,6 +4,10 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-01
+
+An export shows in the corner the moment you press Export, while its tables' structures are read.
+
 ### Fixed
 
 - **An export shows from the moment you press Export.** Before the server started writing, the window read every table's structure (columns, `CREATE TABLE`) one by one, and for a database of a hundred tables it sat for many seconds with only Stop and "Continue in background" and the statements scrolling by in the console. The window now closes at once and the card at the bottom right shows "Reading structures 23/103 · users" with a bar, then the rows as they are written; Stop works during that step too. The same goes for SQL backups, and MongoDB, Elasticsearch and OpenSearch exports.
@@ -382,7 +386,8 @@ The first versioned release of TablePeek: a local-first database client with a R
 - **Releases.** Prebuilt archives for macOS (Apple silicon and Intel), Linux (x86_64 and aarch64), and Windows (x86_64) on GitHub Releases with `SHA256SUMS`, beside source builds.
 - **Version and updates.** `tablepeek --version` and `GET /api/version` report the version, commit, build kind (release or source), and target. An in-app notice says when a newer stable release is out, with a link to its notes, update steps for release and source installs, and "skip this version". GitHub Releases is checked at most once a day and nothing is shown when offline. Turn the check off under Settings > General or with `TABLEPEEK_NO_UPDATE_CHECK=1`; `TABLEPEEK_UPDATE_URL` points it at another endpoint.
 
-[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.19.1...HEAD
+[0.19.1]: https://github.com/Extransload/TablePeek/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/Extransload/TablePeek/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/Extransload/TablePeek/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/Extransload/TablePeek/compare/v0.16.0...v0.17.0
