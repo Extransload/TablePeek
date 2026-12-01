@@ -20,6 +20,7 @@ use tokio_postgres::types::{FromSql, Kind, ToSql, Type};
 use tokio_postgres::{Client, NoTls, Row, Statement};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
+use crate::driver::{rows_bytes, STREAM_BATCH_BYTES};
 use crate::source_cache::{key_unchanged, KEY_CHANGED};
 use crate::sql_log::{inline_params, Change, Dialect, LogParam, SqlLog};
 use crate::sql_parse::{tx_controls, TxControl};
@@ -680,9 +681,10 @@ fn push_row(row: &Row, col_types: &[Type], column_values: &mut [Vec<Value>], how
     }
 }
 
-/// Every row of the read `sql` to `sink`, `batch_rows` at a time, as the
-/// server sends them (`SqlDriver::stream_rows`). A plain read moves no
-/// transaction; a failure inside an open one aborts it, as with `query`.
+/// Every row of the read `sql` to `sink`, in batches of `batch_rows` rows
+/// or `STREAM_BATCH_BYTES`, as the server sends them
+/// (`SqlDriver::stream_rows`). A plain read moves no transaction; a failure
+/// inside an open one aborts it, as with `query`.
 pub(crate) async fn stream_rows(
     inner: &PostgresInner,
     sql: &str,
@@ -715,12 +717,14 @@ pub(crate) async fn stream_rows(
     futures_util::pin_mut!(stream);
     let mut column_values: Vec<Vec<Value>> = vec![Vec::new(); columns.len()];
     let mut count = 0usize;
+    let mut bytes = 0usize;
     let mut sent_any = false;
     while let Some(row) = stream.next().await {
         let row = client.watch(row)?;
         push_row(&row, &col_types, &mut column_values, BinaryValues::Whole);
+        bytes += rows_bytes(&column_values, count);
         count += 1;
-        if count == batch_rows {
+        if count == batch_rows || bytes >= STREAM_BATCH_BYTES {
             let values = std::mem::replace(&mut column_values, vec![Vec::new(); columns.len()]);
             if sink.send(batch(values, count)?).await.is_err() {
                 stop_reading(inner, stream).await;
@@ -728,6 +732,7 @@ pub(crate) async fn stream_rows(
             }
             sent_any = true;
             count = 0;
+            bytes = 0;
         }
     }
     if count > 0 || !sent_any {

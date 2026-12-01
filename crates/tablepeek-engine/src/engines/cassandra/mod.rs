@@ -47,8 +47,8 @@ use tablepeek_types::{
 use tokio::sync::watch;
 
 use crate::driver::{
-    send_in_batches, CancelRequest, CountStep, Driver, RowSink, SkipOutcome, SkipRequest,
-    SqlDriver, TxOp,
+    full_batch, rows_bytes, send_in_batches, CancelRequest, CountStep, Driver, RowSink,
+    SkipOutcome, SkipRequest, SqlDriver, TxOp, STREAM_BATCH_BYTES,
 };
 use crate::registry::{
     check_host, parse_descriptor, typed_config, ConfigProblem, DriverFactory, EngineDescriptor,
@@ -78,6 +78,10 @@ pub static FACTORY: Factory = Factory::new(&CASSANDRA);
 
 /// The rows one request asks for at most; longer reads take several pages.
 const PAGE_CAP: usize = 5_000;
+/// The rows a stream's first page asks for, before the size of its rows is
+/// known: a full page of large rows would hold far more than a batch's
+/// byte budget (STREAM_BATCH_BYTES).
+const STREAM_FIRST_PAGE: usize = 100;
 /// How long a statement may take when the page sets no limit of its own.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Metadata reads (system_schema, system.local) are small but may cross a
@@ -650,10 +654,13 @@ impl CassandraDriver {
         })
     }
 
-    /// Every row of the read `cql`, sent to `sink` `batch_rows` at a time:
-    /// pages as `read` reads them, each converted as it does, gathered into
-    /// batches. A closed `sink` ends it between pages; the server keeps
-    /// nothing of a paged read.
+    /// Every row of the read `cql`, sent to `sink` in batches of
+    /// `batch_rows` rows or `STREAM_BATCH_BYTES`: pages as `read` reads
+    /// them, each converted as it does, gathered into batches (a page of
+    /// large rows split into several). A page asks for about as many rows
+    /// as fit the byte budget at the last page's size per row. A closed
+    /// `sink` ends it between batches; the server keeps nothing of a paged
+    /// read.
     async fn stream(
         &self,
         cql: &str,
@@ -662,36 +669,50 @@ impl CassandraDriver {
     ) -> Result<(), EngineError> {
         let started = Instant::now();
         let batch_rows = batch_rows.max(1);
+        let batch = |columns: &[String], values: Vec<Vec<Value>>, count: usize| {
+            Ok::<_, EngineError>(QueryData {
+                elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
+                ..self.rows_data(columns.to_vec(), values, count)?
+            })
+        };
         let mut state = PagingState::start();
         let mut columns: Vec<String> = Vec::new();
         let mut column_values: Vec<Vec<Value>> = Vec::new();
+        // Rows gathered and not sent yet: always fewer than a full batch
+        // between pages.
         let mut count = 0usize;
         let mut sent = false;
+        let mut page_rows = STREAM_FIRST_PAGE;
         loop {
-            let size = (batch_rows - count).min(PAGE_CAP);
+            let size = (batch_rows - count).min(PAGE_CAP).min(page_rows);
             let statement = self.statement(cql, size, self.page_timeout());
             let (result, response) = self.page(statement, state).await?;
-            count += self.take_page(result, &mut columns, &mut column_values)?;
-            let next = match response.into_paging_control_flow() {
-                ControlFlow::Break(()) => None,
-                ControlFlow::Continue(next) => Some(next),
-            };
-            // The first batch goes even without rows: it carries the columns.
-            if count >= batch_rows || (next.is_none() && (count > 0 || !sent)) {
-                let values = std::mem::replace(&mut column_values, vec![Vec::new(); columns.len()]);
-                let data = QueryData {
-                    elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
-                    ..self.rows_data(columns.clone(), values, count)?
-                };
-                if sink.send(data).await.is_err() {
+            let added = self.take_page(result, &mut columns, &mut column_values)?;
+            if let Some(row_bytes) = rows_bytes(&column_values, count).checked_div(added) {
+                page_rows = (STREAM_BATCH_BYTES / row_bytes.max(1)).max(1);
+            }
+            count += added;
+            while let Some(rows) = full_batch(&column_values, count, batch_rows) {
+                let values = column_values
+                    .iter_mut()
+                    .map(|values| values.drain(..rows).collect())
+                    .collect();
+                if sink.send(batch(&columns, values, rows)?).await.is_err() {
                     return Ok(());
                 }
                 sent = true;
-                count = 0;
+                count -= rows;
             }
-            match next {
-                Some(next) => state = next,
-                None => return Ok(()),
+            match response.into_paging_control_flow() {
+                ControlFlow::Continue(next) => state = next,
+                ControlFlow::Break(()) => {
+                    // The first batch goes even without rows: it carries the
+                    // columns.
+                    if count > 0 || !sent {
+                        let _ = sink.send(batch(&columns, column_values, count)?).await;
+                    }
+                    return Ok(());
+                }
             }
         }
     }

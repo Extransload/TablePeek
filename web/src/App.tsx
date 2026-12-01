@@ -37,6 +37,7 @@ import { DumpModal } from "./components/DumpModal";
 import { EmptyWorkspace } from "./components/EmptyWorkspace";
 import { ErrorNotice, ErrorToasts, notifyError } from "./components/ErrorNotice";
 import { isAppServerDown, toAppError, type AppError } from "./errorHelp";
+import { ExportDock } from "./components/ExportDock";
 import { ExportModal, type ExportTarget } from "./components/ExportModal";
 import { FilterBar } from "./components/FilterBar";
 import { ServerBanner } from "./components/ServerBanner";
@@ -7557,6 +7558,7 @@ export default function App() {
       <div className="flash-toast" role="status">
         {flash}
       </div>
+      <ExportDock onOpenJobs={() => setJobsOpen(true)} />
       <ErrorToasts onFix={{ "refresh-schema": () => void refreshActiveMeta() }} />
       {menu !== null && menu.result === state.result ? (
         <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu)} onClose={() => setMenu(null)} />

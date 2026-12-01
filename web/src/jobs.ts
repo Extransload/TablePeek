@@ -1,4 +1,5 @@
 import { addActivity } from "./activity";
+import type { ExportLive } from "./exportLive";
 import { t } from "./i18n";
 
 export type JobStatus = "running" | "done" | "error" | "cancelled";
@@ -19,6 +20,9 @@ export interface Job {
   unit: "steps" | "bytes";
   // The file the job wrote, once done (an export): the queue offers to show it.
   file?: string;
+  // A server export's live progress (path, rows, size, speeds): the export
+  // dock and the queue show it in place of `detail`.
+  export?: ExportLive;
 }
 
 export interface JobHandle {
@@ -29,6 +33,7 @@ export interface JobHandle {
   // Past the point a stop could undo (an import's COMMIT): the queue stops
   // offering it, and a stop asked for now is ignored.
   setCancellable(cancellable: boolean): void;
+  setExport(live: ExportLive): void;
   finish(file?: string): void;
   fail(message: string): void;
 }
@@ -39,6 +44,7 @@ export interface JobOptions {
   // rather than waited for (a chunk stuck on a row lock).
   onCancel?: () => void;
   unit?: Job["unit"];
+  export?: ExportLive;
 }
 
 type Listener = (jobs: Job[]) => void;
@@ -98,6 +104,7 @@ export function startJob(label: string, detail: string, total: number, options: 
     finishedAt: null,
     cancellable: options.cancellable ?? false,
     unit: options.unit ?? "steps",
+    ...(options.export === undefined ? {} : { export: options.export }),
   };
   jobs = [job, ...jobs];
   emit();
@@ -118,6 +125,11 @@ export function startJob(label: string, detail: string, total: number, options: 
     },
     setCancellable(cancellable) {
       if (patchRunning(id, (entry) => ({ ...entry, cancellable }))) {
+        emit();
+      }
+    },
+    setExport(live) {
+      if (patchRunning(id, (entry) => ({ ...entry, export: live }))) {
         emit();
       }
     },

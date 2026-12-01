@@ -16,6 +16,7 @@ use tiberius::{
 use tokio::net::TcpStream;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
+use crate::driver::{rows_bytes, STREAM_BATCH_BYTES};
 use crate::source_cache::{key_unchanged, SourceCache, KEY_CHANGED};
 use crate::sql_log::{inline_params, Change, Dialect, LogParam, SqlLog};
 use crate::sql_parse::{parse_single_table, trim_ident, tx_controls, TxControl};
@@ -713,9 +714,10 @@ fn push_row(row: tiberius::Row, column_values: &mut [Vec<Value>], how: BinaryVal
     }
 }
 
-/// Every row of the read `sql` to `sink`, `batch_rows` at a time, as the
-/// server sends them (`SqlDriver::stream_rows`). A plain read moves no
-/// transaction; a failure inside an open one is checked as a data change's.
+/// Every row of the read `sql` to `sink`, in batches of `batch_rows` rows
+/// or `STREAM_BATCH_BYTES`, as the server sends them
+/// (`SqlDriver::stream_rows`). A plain read moves no transaction; a failure
+/// inside an open one is checked as a data change's.
 pub(crate) async fn stream_rows(
     inner: &MssqlInner,
     sql: &str,
@@ -729,6 +731,7 @@ pub(crate) async fn stream_rows(
     let mut columns: Vec<String> = Vec::new();
     let mut column_values: Vec<Vec<Value>> = Vec::new();
     let mut count = 0usize;
+    let mut bytes = 0usize;
     let mut sent_any = false;
     let batch = |columns: &[String], column_values: Vec<Vec<Value>>, count: usize| {
         let (schema, batches) = build_arrow(columns, column_values, count)?;
@@ -760,8 +763,9 @@ pub(crate) async fn stream_rows(
                 }
                 QueryItem::Row(row) => {
                     push_row(row, &mut column_values, BinaryValues::Whole);
+                    bytes += rows_bytes(&column_values, count);
                     count += 1;
-                    if count == batch_rows {
+                    if count == batch_rows || bytes >= STREAM_BATCH_BYTES {
                         let full =
                             std::mem::replace(&mut column_values, vec![Vec::new(); columns.len()]);
                         match batch(&columns, full, count) {
@@ -778,6 +782,7 @@ pub(crate) async fn stream_rows(
                         }
                         sent_any = true;
                         count = 0;
+                        bytes = 0;
                     }
                 }
             }

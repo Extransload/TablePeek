@@ -17,6 +17,7 @@ use tablepeek_types::{
     ServerInfo, ServerSession, SslMode, TableDetail, TableSchema, TriggerInfo, ValueExpr,
 };
 
+use crate::driver::{rows_bytes, STREAM_BATCH_BYTES};
 use crate::source_cache::{key_unchanged, SourceCache, KEY_CHANGED};
 use crate::sql_log::{inline_params, Change, Dialect, LogParam, SqlLog};
 use crate::sql_parse::{parse_single_table, trim_ident, tx_controls, TxControl};
@@ -736,9 +737,10 @@ fn push_row(row: Row, columns: &[Column], values: &mut [Vec<Value>], how: Binary
     }
 }
 
-/// Every row of the read `sql` to `sink`, `batch_rows` at a time, as the
-/// server sends them (`SqlDriver::stream_rows`). A plain read moves no
-/// transaction; a failure is followed up as a data change's is.
+/// Every row of the read `sql` to `sink`, in batches of `batch_rows` rows
+/// or `STREAM_BATCH_BYTES`, as the server sends them
+/// (`SqlDriver::stream_rows`). A plain read moves no transaction; a failure
+/// is followed up as a data change's is.
 pub(crate) async fn stream_rows(
     inner: &MySqlInner,
     sql: &str,
@@ -797,6 +799,7 @@ async fn stream_result(
     };
     let mut values: Vec<Vec<Value>> = vec![Vec::new(); columns.len()];
     let mut count = 0usize;
+    let mut bytes = 0usize;
     let mut sent_any = false;
     // Set when the rows stop coming before the end: Ok once the reader is
     // gone, the error when a batch could not be built.
@@ -806,8 +809,9 @@ async fn stream_result(
         if let Some(stream) = stream.as_mut() {
             while let Some(row) = stream.next().await {
                 push_row(row?, &columns, &mut values, BinaryValues::Whole);
+                bytes += rows_bytes(&values, count);
                 count += 1;
-                if count == batch_rows {
+                if count == batch_rows || bytes >= STREAM_BATCH_BYTES {
                     let full = std::mem::replace(&mut values, vec![Vec::new(); columns.len()]);
                     match batch(full, count) {
                         Ok(data) => {
@@ -823,6 +827,7 @@ async fn stream_result(
                     }
                     sent_any = true;
                     count = 0;
+                    bytes = 0;
                 }
             }
         }
@@ -1273,7 +1278,19 @@ pub(crate) async fn table_detail(
         })
         .collect();
 
-    let table_ref = qualified(&canonical_schema, &canonical_table);
+    // The server's own CREATE TABLE: exact types, defaults (expression
+    // defaults such as `(_utf8mb4'[]')` included), AUTO_INCREMENT, generated
+    // columns, keys, character set and engine, under the table's bare name
+    // so it creates the table in whatever database it runs in.
+    let ddl = conn
+        .query_first::<Row, _>(format!(
+            "SHOW CREATE TABLE {}",
+            qualified(&canonical_schema, &canonical_table)
+        ))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|row| row.get::<String, _>(1));
     Ok(TableDetail {
         name: if schema_part.is_some() {
             format!("{canonical_schema}.{canonical_table}")
@@ -1285,7 +1302,7 @@ pub(crate) async fn table_detail(
         data_bytes,
         index_bytes,
         comment,
-        ddl: Some(build_create_table(&table_ref, &columns)),
+        ddl,
         columns,
         indexes,
         foreign_keys,
@@ -1530,34 +1547,6 @@ pub(crate) async fn kill_session(inner: &MySqlInner, id: u64) -> Result<(), Engi
     conn.query_drop(&format!("KILL {id}"))
         .await
         .map_err(mysql_err)
-}
-
-fn build_create_table(table_ref: &str, columns: &[ColumnSchema]) -> String {
-    let mut lines = Vec::new();
-    let mut pk_columns = Vec::new();
-    for column in columns {
-        let mut line = format!(
-            "  {} {}",
-            quote_ident(&column.name),
-            column.decl_type.as_deref().unwrap_or("text")
-        );
-        if column.not_null {
-            line.push_str(" NOT NULL");
-        }
-        if let Some(default) = column.default.as_deref() {
-            if !default.is_empty() {
-                line.push_str(&format!(" DEFAULT {default}"));
-            }
-        }
-        lines.push(line);
-        if column.pk {
-            pk_columns.push(quote_ident(&column.name));
-        }
-    }
-    if !pk_columns.is_empty() {
-        lines.push(format!("  PRIMARY KEY ({})", pk_columns.join(", ")));
-    }
-    format!("CREATE TABLE {table_ref} (\n{}\n)", lines.join(",\n"))
 }
 
 pub(crate) async fn tx(inner: &MySqlInner, statement: &str) -> Result<(), EngineError> {

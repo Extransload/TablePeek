@@ -112,7 +112,9 @@ export const sql: SqlDialect = {
   // any order; DROP needs no unlinking under them either.
   dumpBefore: "SET FOREIGN_KEY_CHECKS = 0;",
   dumpAfter: "SET FOREIGN_KEY_CHECKS = 1;",
-  keysInCreate: false,
+  // The server's own CREATE TABLE (SHOW CREATE TABLE) holds the indexes and
+  // foreign keys, which load in any order with the checks off.
+  keysInCreate: true,
   sessionSnapshot: `SELECT ${SESSION_SETTINGS.map((name) => `@@SESSION.${name}`).join(", ")}`,
   restoreSession: (row) =>
     `SET SESSION ${SESSION_SETTINGS.map((name, index) => `${name} = ${settingValue(row[index])}`).join(", ")}`,

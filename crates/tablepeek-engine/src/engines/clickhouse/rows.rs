@@ -12,7 +12,7 @@ use std::time::Instant;
 use serde_json::Value;
 use tablepeek_types::{EditTarget, InsertValue, PkValue, ValueExpr};
 
-use crate::driver::{FileStream, NativeExport, RowSink};
+use crate::driver::{approx_value_bytes, FileStream, NativeExport, RowSink, STREAM_BATCH_BYTES};
 use crate::source_cache::{key_unchanged, KEY_CHANGED};
 use crate::sql_log::{lexemes, Dialect, Lexeme};
 use crate::sql_parse::parse_single_table;
@@ -138,16 +138,17 @@ pub(crate) async fn query(
     })
 }
 
-/// Every row of the read `sql`, `batch_rows` at a time as the response
-/// brings them. It runs outside the editor's session, in the session's
-/// current database (as `export_native` does): a session holds one request
-/// at a time, and one whose response was dropped stays locked on the server
-/// until it notices, refusing the next statement (SESSION_IS_LOCKED). Once
-/// `sink` is closed the response is dropped, which ends the query on the
-/// server (cancel_http_readonly_queries_on_client_close). A cancel finds it
-/// by its query id unless the page's own statement runs meanwhile. Settings'
-/// query time limit doesn't apply: a backup streams whole tables as one job,
-/// not one of the page's statements, and the server's own limit still does.
+/// Every row of the read `sql`, in batches of `batch_rows` rows or
+/// `STREAM_BATCH_BYTES` as the response brings them. It runs outside the
+/// editor's session, in the session's current database (as `export_native`
+/// does): a session holds one request at a time, and one whose response was
+/// dropped stays locked on the server until it notices, refusing the next
+/// statement (SESSION_IS_LOCKED). Once `sink` is closed the response is
+/// dropped, which ends the query on the server
+/// (cancel_http_readonly_queries_on_client_close). A cancel finds it by its
+/// query id unless the page's own statement runs meanwhile. Settings' query
+/// time limit doesn't apply: a backup streams whole tables as one job, not
+/// one of the page's statements, and the server's own limit still does.
 pub(crate) async fn stream_rows(
     inner: &ClickHouseInner,
     sql: &str,
@@ -195,8 +196,20 @@ async fn send_rows(
     let mut stream = inner.client.rows(sql, request).await?;
     let mut sent = false;
     loop {
-        let rows = stream.next_rows(batch_rows).await?;
-        let last = rows.len() < batch_rows;
+        // Row by row as the response brings them, so a batch of large rows
+        // ends at the byte budget rather than at `batch_rows`.
+        let mut rows = Vec::new();
+        let mut bytes = 0usize;
+        let mut ended = false;
+        while rows.len() < batch_rows && bytes < STREAM_BATCH_BYTES {
+            let more = stream.next_rows(1).await?;
+            if more.is_empty() {
+                ended = true;
+                break;
+            }
+            bytes += more.iter().flatten().map(approx_value_bytes).sum::<usize>();
+            rows.extend(more);
+        }
         // The first batch goes even without rows: it carries the columns.
         if rows.is_empty() && sent {
             return Ok(());
@@ -206,7 +219,7 @@ async fn send_rows(
             elapsed_ms: started.elapsed().as_secs_f64() * 1000.0,
             ..data
         };
-        if sink.send(data).await.is_err() || last {
+        if sink.send(data).await.is_err() || ended {
             return Ok(());
         }
         sent = true;

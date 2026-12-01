@@ -2530,7 +2530,8 @@ export interface ExportPlan {
   items: ExportItemPlan[];
 }
 
-// How far an export has got; `rows` counts the current item's rows so far.
+// How far an export has got; `rows` and `expected_rows` are the current
+// item's, `rows_total` and `expected_total` the whole export's.
 export interface ExportProgress {
   state: "running" | "done" | "failed" | "stopped";
   item: string | null;
@@ -2541,6 +2542,14 @@ export interface ExportProgress {
   bytes: number;
   path: string;
   error: ApiRequestError | null;
+  rows_total: number;
+  // 0-based: the item being written.
+  item_index: number;
+  // Null when an item has no estimate.
+  expected_total: number | null;
+  // The current item has started but no row has come yet.
+  waiting: boolean;
+  elapsed_ms: number;
 }
 
 // Starts the server writing an export; fails with code "file_exists" when
@@ -2582,6 +2591,12 @@ async function saveFile(path: string, blob: Blob, overwrite: boolean): Promise<{
 // Shows the file in the system's file manager.
 async function revealFile(path: string): Promise<void> {
   await api<{ ok: boolean }>("/api/fs/reveal", { method: "POST", body: JSON.stringify({ path }) });
+}
+
+// A system notification (Notification Center, notify-send), for news the
+// user may be away from the window for.
+async function notify(title: string, body: string): Promise<void> {
+  await api<{ ok: boolean }>("/api/notify", { method: "POST", body: JSON.stringify({ title, body }) });
 }
 
 // The Downloads folder, or the home folder without one.
@@ -2996,6 +3011,7 @@ export const store = {
   stopExport,
   saveFile,
   revealFile,
+  notify,
   downloadsDir,
   pickSavePath,
   binaryCellRef,

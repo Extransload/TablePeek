@@ -9,7 +9,7 @@ use tablepeek_types::{ErrorFields, ErrorPosition};
 
 use super::session::{current_schema, ora_err, text, Ctx, OracleInner, Source};
 use super::values::{cell, Kind};
-use crate::driver::{send_in_batches, RowSink};
+use crate::driver::{approx_value_bytes, send_in_batches, RowSink, STREAM_BATCH_BYTES};
 use crate::sql_log::Dialect;
 use crate::sql_parse::{parse_single_table, tx_controls, TxControl};
 use crate::{build_arrow, BinaryValues, EngineError, QueryData};
@@ -216,7 +216,14 @@ fn read_cursor(
 ) -> Result<Fetched, EngineError> {
     let columns = column_names(&cursor);
     let kinds: Vec<Kind> = cursor.columns().iter().map(Kind::of).collect();
-    let (values, count) = next_rows(&mut cursor, &kinds, BinaryValues::Shown, sql, max_rows)?;
+    let (values, count, _) = next_rows(
+        &mut cursor,
+        &kinds,
+        BinaryValues::Shown,
+        sql,
+        max_rows,
+        usize::MAX,
+    )?;
     // One row past them tells whether there were more.
     let truncated = count == max_rows
         && cursor
@@ -242,29 +249,33 @@ fn column_names(cursor: &oracledb::Cursor) -> Vec<String> {
 
 /// Up to `limit` more rows of `cursor`, each value converted by its
 /// column's `kinds` (binary values as `how` says), one list per column;
-/// fewer only once the rows end. Answers the lists and how many rows they
-/// hold.
+/// fewer once the rows end or once the values' approximate size reaches
+/// `max_bytes` (at least one row). Answers the lists, how many rows they
+/// hold and whether the rows ended.
 fn next_rows(
     cursor: &mut oracledb::Cursor,
     kinds: &[Kind],
     how: BinaryValues,
     sql: &str,
     limit: usize,
-) -> Result<(Vec<Vec<Value>>, usize), EngineError> {
+    max_bytes: usize,
+) -> Result<(Vec<Vec<Value>>, usize, bool), EngineError> {
     let mut values: Vec<Vec<Value>> = vec![Vec::new(); kinds.len()];
     let mut count = 0usize;
-    while count < limit {
+    let mut bytes = 0usize;
+    while count < limit && bytes < max_bytes {
         let Some(row) = cursor.next() else {
-            break;
+            return Ok((values, count, true));
         };
         let mut row = row.map_err(|err| ora_err(err, Some(sql)))?;
         for (index, kind) in kinds.iter().enumerate() {
-            values[index]
-                .push(cell(&mut row, index, *kind, how).map_err(|err| ora_err(err, Some(sql)))?);
+            let value = cell(&mut row, index, *kind, how).map_err(|err| ora_err(err, Some(sql)))?;
+            bytes += approx_value_bytes(&value);
+            values[index].push(value);
         }
         count += 1;
     }
-    Ok((values, count))
+    Ok((values, count, false))
 }
 
 /// Rows read by `next_rows` as a result.
@@ -502,14 +513,14 @@ pub(super) async fn query(
 /// backup reads whole tables.
 const STREAM_FETCH: u32 = 2_000;
 
-/// Every row of the query `sql`, sent to `sink` `batch_rows` at a time as
-/// the cursor fetches them, converted as `query` converts them (binary
-/// values whole). It runs on the session as `query` does and a cancel stops
-/// it the same way, but without Settings' query time limit: a backup
-/// streams whole tables as one job, not one of the page's statements. A
-/// closed `sink` drops the cursor, which the driver closes with its next
-/// call; the session stays as it was. PL/SQL and EXPLAIN PLAN run as
-/// `query` and are sent in batches after.
+/// Every row of the query `sql`, sent to `sink` in batches of `batch_rows`
+/// rows or `STREAM_BATCH_BYTES` as the cursor fetches them, converted as
+/// `query` converts them (binary values whole). It runs on the session as
+/// `query` does and a cancel stops it the same way, but without Settings'
+/// query time limit: a backup streams whole tables as one job, not one of
+/// the page's statements. A closed `sink` drops the cursor, which the
+/// driver closes with its next call; the session stays as it was. PL/SQL
+/// and EXPLAIN PLAN run as `query` and are sent in batches after.
 pub(super) async fn stream_rows(
     inner: &OracleInner,
     sql: &str,
@@ -553,8 +564,14 @@ pub(super) async fn stream_rows(
         loop {
             // A backup needs every byte of a binary value, not the grid's
             // placeholder past BLOB_HEX_MAX.
-            let (values, count) =
-                next_rows(&mut cursor, &kinds, BinaryValues::Whole, sql, batch_rows)?;
+            let (values, count, ended) = next_rows(
+                &mut cursor,
+                &kinds,
+                BinaryValues::Whole,
+                sql,
+                batch_rows,
+                STREAM_BATCH_BYTES,
+            )?;
             // The first batch goes even without rows: it carries the columns.
             if count == 0 && sent {
                 break;
@@ -564,7 +581,7 @@ pub(super) async fn stream_rows(
                 ..result_data(columns.clone(), values, count)?
             };
             // A blocking thread: the send waits here while the reader is behind.
-            if sink.blocking_send(data).is_err() || count < batch_rows {
+            if sink.blocking_send(data).is_err() || ended {
                 break;
             }
             sent = true;

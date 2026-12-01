@@ -25,8 +25,13 @@ use crate::sql_literal::{js_number, js_trim, literal, non_finite_text, InsertCol
 const WRITE_BUFFER: usize = 1 << 20;
 /// Formatted text held before it is handed to the file.
 const SPILL_AT: usize = 1 << 20;
-/// Rows to one INSERT statement, as the page writes them.
+/// Rows to one INSERT statement, as the page writes them, or fewer once the
+/// statement's text reaches INSERT_BYTES: a restore sends each statement as
+/// one packet, and MySQL refuses one over `max_allowed_packet` (4 MiB on
+/// 5.7, 16 MiB on MariaDB, 64 MiB on 8.0), so rows of large text go a few
+/// to a statement, as mysqldump's extended inserts do.
 const INSERT_CHUNK: usize = 1000;
+const INSERT_BYTES: usize = 1 << 20;
 /// The largest whole number JavaScript holds exactly; the page reads larger
 /// int64 values as text.
 const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
@@ -361,6 +366,8 @@ struct Item {
     inserts: Vec<InsertColumn>,
     /// Rows in the INSERT statement left open, 0 when none is.
     in_chunk: usize,
+    /// Bytes of that statement so far.
+    chunk_bytes: usize,
     /// JSON keys (escaped, quoted) with the written column each takes its value from.
     keys: Vec<(String, usize)>,
     sheet: Option<Sheet>,
@@ -433,6 +440,7 @@ impl Export {
             rows: 0,
             inserts: Vec::new(),
             in_chunk: 0,
+            chunk_bytes: 0,
             keys: Vec::new(),
             sheet: None,
         });
@@ -521,7 +529,9 @@ impl Export {
                 let chunk_rows = if item.single_row { 1 } else { INSERT_CHUNK };
                 for rb in &batch.batches {
                     for row in 0..rb.num_rows() {
+                        let row_start = buf.len();
                         if item.in_chunk == 0 {
+                            item.chunk_bytes = 0;
                             buf.push_str("INSERT INTO ");
                             buf.push_str(&item.target);
                             buf.push_str(" (");
@@ -543,7 +553,8 @@ impl Export {
                         }
                         buf.push(')');
                         item.in_chunk += 1;
-                        if item.in_chunk == chunk_rows {
+                        item.chunk_bytes += buf.len() - row_start;
+                        if item.in_chunk == chunk_rows || item.chunk_bytes >= INSERT_BYTES {
                             buf.push_str(";\n");
                             item.in_chunk = 0;
                         }
@@ -1331,7 +1342,10 @@ mod tests {
 
     /// An SQL item's INSERTs as a Postgres file holds them.
     fn inserts(single_row: bool, batches: &[&QueryData]) -> String {
-        let dir = temp_dir(if single_row { "chunk-single" } else { "chunk" });
+        // A folder of its own per call: tests run at once.
+        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = temp_dir(&format!("inserts-{call}"));
         let mut s = spec(&dir, "t.sql", Format::Sql);
         s.dialect = Some(Dialect::Postgres);
         let path = s.path.clone();
@@ -1389,6 +1403,23 @@ mod tests {
 
         let none = rows("SELECT 1 AS a, 2 AS b WHERE 0").await;
         assert_eq!(inserts(false, &[&none]), "");
+    }
+
+    #[tokio::test]
+    async fn statements_close_once_their_text_passes_a_megabyte() {
+        // Five rows of 600,000 characters: two to a statement, so none is
+        // much over INSERT_BYTES and a restore's packet stays small.
+        let big = rows(&format!(
+            "SELECT a, replace(hex(zeroblob(300000)), '0', 'x') AS b FROM ({})",
+            series(1, 5)
+        ))
+        .await;
+        let text = inserts(false, &[&big]);
+        let statements: Vec<&str> = text.split_inclusive(";\n").collect();
+        assert_eq!(statements.len(), 3);
+        assert_eq!(statements[0].matches("\n  (").count(), 2);
+        assert_eq!(statements[2].matches("\n  (").count(), 1);
+        assert!(statements.iter().all(|s| s.len() < INSERT_BYTES + 700_000));
     }
 
     #[tokio::test]

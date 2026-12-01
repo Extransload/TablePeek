@@ -19,8 +19,11 @@ use super::export_mongo::{DocFile, DocWriter};
 use super::export_search::{HitFile, HitWriter};
 use super::{engine_error, ConnSlot, InflightGuard};
 
-/// Documents (or hits) formatted into one chunk before it goes to the file.
+/// Documents (or hits) formatted into one chunk before it goes to the file:
+/// this many, or fewer once the chunk's text reaches CHUNK_BYTES (a few
+/// large documents), so memory stays small and the progress moves.
 const CHUNK_ITEMS: usize = 1000;
+const CHUNK_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -139,8 +142,9 @@ impl ItemWriter for HitWriter {
     }
 }
 
-/// `items` formatted by `writer` CHUNK_ITEMS at a time: the head, the items,
-/// then the tail once the read ends. A failure ends the stream with it.
+/// `items` formatted by `writer` a chunk at a time (CHUNK_ITEMS, CHUNK_BYTES):
+/// the head, the items, then the tail once the read ends. A failure ends the
+/// stream with it.
 fn formatted<T, W>(
     items: BoxStream<'static, Result<T, EngineError>>,
     writer: W,
@@ -172,7 +176,7 @@ where
             state.writer.head(&mut out);
         }
         let mut rows = 0u64;
-        while rows < CHUNK_ITEMS as u64 {
+        while rows < CHUNK_ITEMS as u64 && out.len() < CHUNK_BYTES {
             match state.items.next().await {
                 Some(Ok(item)) => {
                     push(&mut state.writer, item, &mut out);

@@ -84,6 +84,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/fs/reveal", post(fs_reveal))
         .route("/api/fs/downloads", get(fs_downloads))
+        .route("/api/notify", post(notify))
 }
 
 /// The file, in order: `head`, then per item its `before`, its rows and its
@@ -166,6 +167,17 @@ struct Progress {
     /// Rows written of the item being written, and how many it should have.
     rows: u64,
     expected_rows: Option<u64>,
+    /// The item being written, from 0 (`items_done` while it runs).
+    item_index: usize,
+    /// Rows (documents, hits) written across every item so far, and how
+    /// many the plan expects in all (none when an item had no estimate).
+    rows_total: u64,
+    expected_total: Option<u64>,
+    /// The item has started and no row has come yet: the database is still
+    /// working on its first rows (a sort, a scan), not stuck.
+    waiting: bool,
+    /// Since the job started; frozen once it ends.
+    elapsed_ms: u64,
     /// Bytes of the file on disk.
     bytes: u64,
     path: String,
@@ -180,7 +192,8 @@ struct Job {
     sibling: Mutex<Option<Arc<dyn Driver>>>,
     /// A read runs on the page's session now, as a job's statement.
     on_page: AtomicBool,
-    /// When it ended.
+    /// When it started, and when it ended.
+    started: Instant,
     ended: Mutex<Option<Instant>>,
 }
 
@@ -189,15 +202,24 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Job {
-    fn new(items: usize, path: &Path) -> Self {
+    fn new(items: &[PlanItem], path: &Path) -> Self {
+        let expected_total = items
+            .iter()
+            .map(|item| item.expected_rows)
+            .sum::<Option<u64>>();
         Self {
             progress: Mutex::new(Progress {
                 state: Phase::Running,
                 item: None,
                 items_done: 0,
-                items,
+                items: items.len(),
                 rows: 0,
                 expected_rows: None,
+                item_index: 0,
+                rows_total: 0,
+                expected_total,
+                waiting: false,
+                elapsed_ms: 0,
                 bytes: 0,
                 path: path.to_string_lossy().into_owned(),
                 error: None,
@@ -205,6 +227,7 @@ impl Job {
             stop: watch::channel(false).0,
             sibling: Mutex::new(None),
             on_page: AtomicBool::new(false),
+            started: Instant::now(),
             ended: Mutex::new(None),
         }
     }
@@ -372,7 +395,7 @@ async fn start(
         .await
         .map_err(|err| internal_error(err.to_string()))?
         .map_err(export_reply)?;
-    let job = Arc::new(Job::new(plan.items.len(), &path));
+    let job = Arc::new(Job::new(&plan.items, &path));
     let id = slot.exports.insert(job.clone());
     tokio::spawn(run(slot, job, Arc::new(plan), export));
     Ok(Json(json!({ "id": id, "path": path.to_string_lossy() })))
@@ -390,7 +413,9 @@ async fn progress(
     }
     let (slot, job) = job_of(&state, &params).await?;
     let (reply, ended) = {
-        let progress = lock(&job.progress);
+        let mut progress = lock(&job.progress);
+        let until = (*lock(&job.ended)).unwrap_or_else(Instant::now);
+        progress.elapsed_ms = until.duration_since(job.started).as_millis() as u64;
         (json!(&*progress), progress.state != Phase::Running)
     };
     if ended {
@@ -513,6 +538,9 @@ fn write_pieces(
                 progress.item = Some(item.name.clone());
                 progress.rows = 0;
                 progress.expected_rows = item.expected_rows;
+                progress.item_index = index;
+                // Structure-only items have no rows to wait for.
+                progress.waiting = item.select.is_some() || item.source.is_some();
             }
             Piece::Batch(batch) => {
                 export.write_batch(&batch)?;
@@ -525,7 +553,9 @@ fn write_pieces(
             Piece::End(index) => {
                 write_text(&mut export, &plan.items[index].after)?;
                 export.end_item()?;
-                lock(&job.progress).items_done += 1;
+                let mut progress = lock(&job.progress);
+                progress.items_done += 1;
+                progress.waiting = false;
             }
             Piece::Finish => {
                 write_text(&mut export, &plan.tail)?;
@@ -536,6 +566,10 @@ fn write_pieces(
         }
         let mut progress = lock(&job.progress);
         progress.rows += rows;
+        progress.rows_total += rows;
+        if rows > 0 {
+            progress.waiting = false;
+        }
         progress.bytes = export.bytes();
     }
     Ok(None)
@@ -885,6 +919,54 @@ fn reveal_command(path: &Path) -> tokio::process::Command {
     let mut command = tokio::process::Command::new("xdg-open");
     command.arg(path.parent().unwrap_or(path));
     command
+}
+
+#[derive(Deserialize)]
+struct NotifyBody {
+    title: String,
+    #[serde(default)]
+    body: String,
+}
+
+/// POST /api/notify: a system notification (a long export ended while the
+/// user looked elsewhere): Notification Center on macOS, `notify-send` on
+/// Linux, nothing on Windows. A system without one answers ok all the same.
+async fn notify(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<NotifyBody>,
+) -> ApiResult<Json<Value>> {
+    if !authorized(&state, &headers, None) {
+        return Err(unauthorized());
+    }
+    if let Some(mut command) = notify_command(&body.title, &body.body) {
+        // Not waited on, and a missing program is no error.
+        let _ = command.spawn();
+    }
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(target_os = "macos")]
+fn notify_command(title: &str, body: &str) -> Option<tokio::process::Command> {
+    let mut command = tokio::process::Command::new("osascript");
+    // The texts go in as arguments, so no quoting of them in the script.
+    command
+        .args(["-e", "on run argv", "-e"])
+        .arg("display notification (item 2 of argv) with title (item 1 of argv)")
+        .args(["-e", "end run", title, body]);
+    Some(command)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn notify_command(title: &str, body: &str) -> Option<tokio::process::Command> {
+    let mut command = tokio::process::Command::new("notify-send");
+    command.args(["--app-name=TablePeek", title, body]);
+    Some(command)
+}
+
+#[cfg(not(unix))]
+fn notify_command(_title: &str, _body: &str) -> Option<tokio::process::Command> {
+    None
 }
 
 /// GET /api/fs/downloads: the folder a save starts in: the Downloads folder,

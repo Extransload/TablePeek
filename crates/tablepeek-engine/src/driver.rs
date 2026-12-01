@@ -150,11 +150,14 @@ pub trait SqlDriver: Send + Sync {
         ))
     }
     /// Sends every row of the read `sql` to `sink` as the database sends
-    /// them, at most `batch_rows` to a batch, each batch a `QueryData` with
-    /// the statement's columns: no row limit, and about one batch in memory
-    /// (a backup reads whole tables). Values are the ones `query` gives,
-    /// except binary ones, which come whole (all their hex) rather than as
-    /// the grid's `<blob N bytes>` placeholder past its size limit.
+    /// them, each batch a `QueryData` with the statement's columns: at most
+    /// `batch_rows` to a batch, and a batch ends early once its values'
+    /// approximate size (`approx_value_bytes`) reaches `STREAM_BATCH_BYTES`
+    /// (always at least one row). No row limit, and about one batch in
+    /// memory (a backup reads whole tables, rows of large text included).
+    /// Values are the ones `query` gives, except binary ones, which come
+    /// whole (all their hex) rather than as the grid's `<blob N bytes>`
+    /// placeholder past its size limit.
     /// Returns once every row is sent, or early (Ok) once `sink` is closed:
     /// whoever reads it has stopped.
     async fn stream_rows(
@@ -321,15 +324,78 @@ pub struct CountStep {
 /// Bounded: a reader that falls behind holds the engine back.
 pub type RowSink = tokio::sync::mpsc::Sender<QueryData>;
 
-/// `data`'s rows to `sink`, at most `batch_rows` to a batch (at least one
-/// batch, so the columns arrive even when there are no rows). Stops early
-/// once `sink` is closed.
+/// The approximate size at which `SqlDriver::stream_rows` ends a batch
+/// before `batch_rows`: rows of large text would otherwise make a batch of
+/// a gigabyte, held in memory and written in one go while the export's
+/// progress stands still.
+pub const STREAM_BATCH_BYTES: usize = 8 * 1024 * 1024;
+
+/// About how much memory `value` takes: a string's length, 8 for a
+/// number, a boolean or null, a list's or an object's values (and keys)
+/// added up.
+pub fn approx_value_bytes(value: &Value) -> usize {
+    match value {
+        Value::String(text) => text.len(),
+        Value::Array(items) => items.iter().map(approx_value_bytes).sum(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(key, value)| key.len() + approx_value_bytes(value))
+            .sum(),
+        Value::Null | Value::Bool(_) | Value::Number(_) => 8,
+    }
+}
+
+/// The approximate size of rows `from..` of `column_values` (one list per
+/// column).
+pub(crate) fn rows_bytes(column_values: &[Vec<Value>], from: usize) -> usize {
+    column_values
+        .iter()
+        .flat_map(|values| values.get(from..).unwrap_or_default())
+        .map(approx_value_bytes)
+        .sum()
+}
+
+/// How many leading rows of `column_values` (one list per column, `count`
+/// rows) make a full streamed batch: `batch_rows` of them, or fewer once
+/// their size reaches `STREAM_BATCH_BYTES` (at least one). None while the
+/// rows stay under both.
+pub(crate) fn full_batch(
+    column_values: &[Vec<Value>],
+    count: usize,
+    batch_rows: usize,
+) -> Option<usize> {
+    let mut bytes = 0;
+    for row in 0..count.min(batch_rows) {
+        bytes += column_values
+            .iter()
+            .filter_map(|values| values.get(row))
+            .map(approx_value_bytes)
+            .sum::<usize>();
+        if bytes >= STREAM_BATCH_BYTES {
+            return Some(row + 1);
+        }
+    }
+    (count >= batch_rows).then_some(batch_rows)
+}
+
+/// `data`'s rows to `sink`, at most `batch_rows` to a batch, fewer when
+/// that many rows of the average size would pass `STREAM_BATCH_BYTES` (at
+/// least one batch, so the columns arrive even when there are no rows).
+/// Stops early once `sink` is closed.
 pub async fn send_in_batches(
     data: QueryData,
     batch_rows: usize,
     sink: &RowSink,
 ) -> Result<(), EngineError> {
-    let batch_rows = batch_rows.max(1);
+    // The values are already held, as Arrow: their size per row tells how
+    // many rows fit the byte budget.
+    let held: usize = data
+        .batches
+        .iter()
+        .map(|batch| batch.get_array_memory_size())
+        .sum();
+    let row_bytes = (held / data.row_count.max(1)).max(1);
+    let batch_rows = batch_rows.min(STREAM_BATCH_BYTES / row_bytes).max(1);
     if data.row_count <= batch_rows {
         let _ = sink.send(data).await;
         return Ok(());

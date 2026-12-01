@@ -2085,8 +2085,9 @@ fn push_sqlite_row(
     Ok(())
 }
 
-/// Every row of the read `sql` to `sink`, `batch_rows` at a time, holding
-/// the connection as `run_query_sync` does (`SqlDriver::stream_rows`).
+/// Every row of the read `sql` to `sink`, in batches of `batch_rows` rows
+/// or `driver::STREAM_BATCH_BYTES`, holding the connection as
+/// `run_query_sync` does (`SqlDriver::stream_rows`).
 /// Stops once `sink` is closed. A read leaves the transaction state alone,
 /// so none of the editor's bookkeeping runs here.
 fn stream_rows_sync(
@@ -2106,12 +2107,14 @@ fn stream_rows_sync(
         .collect();
     let mut column_values: Vec<Vec<Value>> = vec![Vec::new(); columns.len()];
     let mut count = 0usize;
+    let mut bytes = 0usize;
     let mut sent_any = false;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         push_sqlite_row(row, &mut column_values, BinaryValues::Whole)?;
+        bytes += driver::rows_bytes(&column_values, count);
         count += 1;
-        if count == batch_rows {
+        if count == batch_rows || bytes >= driver::STREAM_BATCH_BYTES {
             let values = std::mem::replace(&mut column_values, vec![Vec::new(); columns.len()]);
             let data = sqlite_batch(&columns, values, count, started)?;
             if sink.blocking_send(data).is_err() {
@@ -2119,6 +2122,7 @@ fn stream_rows_sync(
             }
             sent_any = true;
             count = 0;
+            bytes = 0;
         }
     }
     if count > 0 || !sent_any {
@@ -7062,6 +7066,37 @@ mod tests {
             false,
         )
         .await;
+    }
+
+    /// Rows of about 1 MiB each: a batch ends at the byte budget long
+    /// before `batch_rows`, so they come in several batches of at most the
+    /// budget and one row, all of them, in order.
+    #[tokio::test]
+    async fn sqlite_stream_batches_stop_at_byte_budget() {
+        let engine = Engine::open_demo(1).unwrap();
+        for sql in [
+            "CREATE TABLE tp_big (id INTEGER PRIMARY KEY, body TEXT)",
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50) \
+             INSERT INTO tp_big SELECT i, hex(zeroblob(524288)) FROM n",
+        ] {
+            engine.execute(sql, 1).await.unwrap();
+        }
+        let got = stream_all(&engine, "SELECT id, body FROM tp_big ORDER BY id", 5000).await;
+        assert!(got.len() > 1, "{} batch(es)", got.len());
+        let mut ids = Vec::new();
+        for data in &got {
+            assert!(data.row_count > 0);
+            let rows = data.rows_json();
+            let bytes: usize = rows.iter().flatten().map(driver::approx_value_bytes).sum();
+            let row_bytes = bytes / rows.len();
+            assert!(
+                bytes <= driver::STREAM_BATCH_BYTES + row_bytes,
+                "a batch of {} rows holds {bytes} bytes",
+                data.row_count
+            );
+            ids.extend(rows.iter().map(|row| row[0].as_i64().unwrap()));
+        }
+        assert_eq!(ids, (1..=50).collect::<Vec<i64>>());
     }
 
     #[tokio::test]

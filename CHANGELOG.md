@@ -4,6 +4,17 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- **Live export progress in the corner.** Pressing Export (or Save backup) puts a card at the bottom right at once, updated twice a second: the file, the table being written ("Item 3/42 · users"), rows, size on disk, speed, roughly how long is left, and the time so far. While the database is still preparing its first rows it says so, with the seconds counting, so a slow start no longer looks frozen. Stop is on the card (it asks first, since the file is thrown away), the card folds to one line, and when the export ends it shows the size and duration with **Show in Finder**. Several exports stack; the job queue shows the same details.
+- **A system notification when an export ends** while TablePeek isn't in front (macOS and Linux).
+
+### Fixed
+
+- **SQL backups of MySQL and MariaDB restore again.** The backup's `CREATE TABLE` was rebuilt from the column list: it named the source database (`` `manuscript_converter`.`users` ``), so a restore elsewhere created the table in the wrong database or failed, and expression defaults came out unusable (`DEFAULT _utf8mb4\'[]\'`, "SQL syntax error"), with `AUTO_INCREMENT`, `ON UPDATE`, generated columns and the character set left out. It is now the server's own `SHOW CREATE TABLE`, which holds the indexes and foreign keys too; the Structure tab's DDL and "Copy CREATE statement" show it as well. Backups made with 0.18.0 or earlier should be made again.
+- **Backups of tables with large values restore.** Up to 1,000 rows went into one `INSERT`, so rows of large text made statements of hundreds of megabytes, which MySQL refuses ("Got a packet bigger than 'max_allowed_packet' bytes"). A statement now ends once it passes 1 MB, as mysqldump does.
+- **Exports of tables with large rows keep memory low and keep moving.** Rows were read 5,000 at a time whatever their size, so a table of large documents held about a gigabyte per batch (the app passed 2 GB) and the file and the progress stood still for tens of seconds between batches. Reads now also end a batch at about 8 MB, on every engine (MongoDB, Elasticsearch and OpenSearch exports too).
+
 ## [0.18.0] - 2026-12-01
 
 Exports of any size, written straight to disk where you choose, with progress and Stop in the job queue.

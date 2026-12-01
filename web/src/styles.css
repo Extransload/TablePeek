@@ -5819,7 +5819,7 @@ button.settings-picker-remove {
 :is(
   .modal, .palette, .menu-panel, .context-menu, .column-picker, .page-size-panel,
   .analysis-picker-panel, .cell-menu, .cell-pop, .json-view, .date-picker, .cm-tooltip-autocomplete,
-  .cm-completionInfo, .ai-inline, .error-toasts > .error-notice, .error-notice.banner, .flash-toast,
+  .cm-completionInfo, .ai-inline, .error-toasts > .error-notice, .error-notice.banner, .flash-toast, .export-card,
   .grid-edit-error, .oidc-banner, .hover-tooltip, .table-card, .chart-tip, .pending-bar.floating,
   .mg-edit-error, .mg-qerror.on, .mg-geo-tip, .mg-perf-tip,
   .result-loading, .file-pick-pending, .launcher-drag-card, .er-card, .er-note, .lock-screen, .cell-editor,
@@ -5844,7 +5844,7 @@ button.settings-picker-remove {
 html.floating-glass :is(
   .modal, .palette, .menu-panel, .context-menu, .column-picker, .page-size-panel,
   .analysis-picker-panel, .cell-menu, .cell-pop, .json-view, .date-picker, .cm-tooltip-autocomplete,
-  .cm-completionInfo, .ai-inline, .error-toasts > .error-notice, .error-notice.banner, .flash-toast,
+  .cm-completionInfo, .ai-inline, .error-toasts > .error-notice, .error-notice.banner, .flash-toast, .export-card,
   .grid-edit-error, .oidc-banner, .hover-tooltip, .table-card, .chart-tip, .pending-bar.floating,
   .mg-edit-error, .mg-qerror.on, .mg-geo-tip, .mg-perf-tip
 ) {
@@ -5856,7 +5856,7 @@ html.floating-glass :is(
   backdrop-filter: var(--glass-filter);
 }
 
-html.floating-glass :is(.error-toasts > .error-notice, .error-notice.banner, .flash-toast, .oidc-banner) {
+html.floating-glass :is(.error-toasts > .error-notice, .error-notice.banner, .flash-toast, .export-card, .oidc-banner) {
   --floating-fill: var(--glass-fill-notice);
 }
 
@@ -7522,7 +7522,8 @@ button.error-notice-raw-toggle:hover {
 .error-toasts {
   position: fixed;
   right: calc(var(--settings-dock, 0px) + 16px);
-  bottom: 16px;
+  /* Above the export dock (ExportDock.tsx), at the same corner. */
+  bottom: calc(16px + var(--export-dock-space, 0px));
   z-index: 9500;
   display: flex;
   flex-direction: column;
@@ -12602,6 +12603,200 @@ button.peek-toggle.on i {
 
 .job-bar-fill.cancelled {
   background: var(--faint);
+}
+
+/* ── Export dock (ExportDock.tsx): a card per server export at the bottom
+   right, from the moment it starts until it's dismissed after it ends.
+   Above the page, under dialogs; error toasts stack above it. ── */
+.export-dock {
+  position: fixed;
+  right: calc(var(--settings-dock, 0px) + 16px);
+  bottom: 16px;
+  z-index: 48;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(380px, calc(100vw - var(--settings-dock, 0px) - 32px));
+  pointer-events: none;
+}
+
+.export-dock:empty {
+  display: none;
+}
+
+.export-dock > * {
+  pointer-events: auto;
+}
+
+.export-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px 10px 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md, 10px);
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: var(--shadow-2, 0 12px 30px rgba(0, 0, 0, 0.3));
+  font-size: calc(12px * var(--ui-scale, 1));
+  animation:
+    tablepeek-toast-in var(--motion-spring) var(--ease-spring) backwards,
+    tablepeek-fade-in var(--motion-fast) var(--ease-out) backwards;
+}
+
+.export-card.done {
+  border-color: color-mix(in srgb, var(--ok) 45%, var(--line-soft));
+}
+
+.export-card.error {
+  max-height: min(40vh, 320px);
+  overflow: auto;
+  border-color: color-mix(in srgb, var(--error) 60%, var(--line-soft));
+}
+
+.export-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.export-card-state {
+  flex: none;
+  display: inline-flex;
+  color: var(--accent);
+}
+
+.export-card.done .export-card-state {
+  color: var(--ok);
+}
+
+.export-card.error .export-card-state {
+  color: var(--error);
+}
+
+.export-card.cancelled .export-card-state {
+  color: var(--muted);
+}
+
+.export-card-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.export-card-time,
+.export-card-figure {
+  flex: none;
+  font-size: calc(11px * var(--ui-scale, 1));
+  font-variant-numeric: tabular-nums;
+}
+
+button.export-card-button {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.export-expand svg {
+  transform: rotate(180deg);
+}
+
+.export-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: calc(11px * var(--ui-scale, 1));
+}
+
+.export-figures {
+  font-variant-numeric: tabular-nums;
+}
+
+.export-wait {
+  color: var(--muted);
+}
+
+.export-card-actions {
+  display: flex;
+  gap: 8px;
+}
+
+/* Collapsed: one slim line, the name, the bar, how far and how fast. */
+.export-card.collapsed {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 12px;
+}
+
+.export-card.collapsed .export-card-name {
+  flex: 0 1 38%;
+  font-weight: 500;
+}
+
+.export-card.collapsed .job-bar {
+  flex: 1 1 auto;
+  min-width: 40px;
+}
+
+.export-dock-more {
+  align-self: flex-end;
+  padding: 3px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: var(--panel-solid, var(--panel));
+  color: var(--muted);
+  font-size: calc(11px * var(--ui-scale, 1));
+  box-shadow: var(--shadow-2, 0 12px 30px rgba(0, 0, 0, 0.3));
+}
+
+.export-dock-more:hover {
+  color: var(--ink);
+}
+
+/* Nothing to measure against yet (no estimate, or the database preparing
+   the first rows): a stretch of the bar slides across, so it never looks
+   stuck. */
+.job-bar.indeterminate > .job-bar-fill {
+  width: 35%;
+  animation: export-bar-slide 1.3s var(--ease-out) infinite;
+}
+
+/* A later item waiting for its first rows: the fill breathes. */
+.job-bar.waiting > .job-bar-fill {
+  animation: export-bar-breathe 0.9s ease-in-out infinite alternate;
+}
+
+@keyframes export-bar-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(290%);
+  }
+}
+
+@keyframes export-bar-breathe {
+  to {
+    opacity: 0.45;
+  }
+}
+
+/* Reduce motion would stop the slide off the bar's end: a faint full bar. */
+html.reduce-motion .job-bar.indeterminate > .job-bar-fill {
+  width: 100%;
+  opacity: 0.4;
+  animation: none;
 }
 
 /* A binary cell's whole value: download, or replace from text, hex or a file. */

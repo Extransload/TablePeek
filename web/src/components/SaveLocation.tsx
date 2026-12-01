@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
+import { addSample, advanceExport, formatDuration, initialExport, type ExportLive, type ExportSample } from "../exportLive";
 import { formatBytes } from "../format";
-import { t, uiLocale } from "../i18n";
+import { t } from "../i18n";
 import { startJob, type JobHandle } from "../jobs";
 import * as uiState from "../persist";
 import { ApiRequestError, store, type ExportItemSource, type ExportPlan } from "../store";
 import { confirmDialog } from "./ConfirmDialog";
-import { notifyError } from "./ErrorNotice";
 
 // The folder the last export went to; the next one starts there.
 const LAST_DIR_KEY = "tablepeek.export.lastDir";
@@ -255,9 +255,10 @@ export const RAW_CSV: ExportPlan["csv"] = {
   line_break_as_space: false,
 };
 
-// Hands the server an export to write and follows it in the jobs queue,
-// which keeps showing it after the window that started it closes. Resolves
-// to the job's id, or null when the user would not replace an existing file.
+// Hands the server an export to write and follows it as a job, shown in the
+// export dock and the jobs queue after the window that started it closes.
+// Resolves to the job's id, or null when the user would not replace an
+// existing file.
 export async function startServerExport(conn: string, plan: ExportPlan, label: string): Promise<string | null> {
   let started: { id: string; path: string };
   try {
@@ -273,23 +274,34 @@ export async function startServerExport(conn: string, plan: ExportPlan, label: s
   }
   rememberFolder(started.path);
   const { id, path } = started;
-  const expected = plan.items.reduce((sum, item) => sum + Math.max(0, item.expected_rows ?? 0), 0);
-  const job = startJob(label, splitPath(path).file, expected, {
+  const file = splitPath(path).file;
+  // The dock shows the export from here, as the window that started it closes.
+  const live = initialExport(path, file, plan);
+  const job = startJob(label, file, 0, {
     cancellable: true,
     onCancel: () => void store.stopExport(conn, id).catch(() => undefined),
+    export: live,
   });
-  void followExport(conn, id, job);
+  void followExport(conn, id, job, live);
   return job.id;
 }
 
-// Polls the export until it ends, reporting it on the job. Runs on its own,
-// not in a component, so it outlives the window.
-async function followExport(conn: string, id: string, job: JobHandle): Promise<void> {
-  const startedAt = Date.now();
-  // Rows of the items already written; `rows` counts the current one's.
-  let before = 0;
-  let itemsDone = 0;
-  let lastRows = 0;
+// Tells the system an export ended, when the user may not be looking at the
+// window: it can take long enough for them to have gone elsewhere.
+function announceEnd(live: ExportLive, error: string | null): void {
+  if (!document.hidden && document.hasFocus()) {
+    return;
+  }
+  const title = error === null ? t("내보내기 완료") : t("내보내기 실패");
+  const body = error === null ? [live.file, formatBytes(live.bytes) ?? "", formatDuration(live.elapsedMs)] : [live.file, error];
+  void store.notify(title, body.join(" · ")).catch(() => undefined);
+}
+
+// Polls the export until it ends, keeping its live progress on the job. Runs
+// on its own, not in a component, so it outlives the window.
+async function followExport(conn: string, id: string, job: JobHandle, start: ExportLive): Promise<void> {
+  let live = start;
+  let samples: ExportSample[] = [];
   // Polls failing one after another; a few in a row (the server busy, a
   // moment without network) don't end the job, which goes on writing.
   let misses = 0;
@@ -310,39 +322,28 @@ async function followExport(conn: string, id: string, job: JobHandle): Promise<v
       if (!job.signal.aborted) {
         const message = err instanceof Error ? err.message : t("내보내기에 실패했습니다");
         job.fail(message);
-        notifyError(message);
+        announceEnd(live, message);
       }
       return;
     }
+    samples = addSample(samples, { at: progress.elapsed_ms, rows: progress.rows_total, bytes: progress.bytes });
+    live = advanceExport(live, progress, samples);
+    job.setExport(live);
     if (progress.state === "done") {
       job.finish(progress.path);
-      store.setInfo(t("내보내기를 마쳤습니다: {file}", { file: progress.path }));
+      announceEnd(live, null);
       return;
     }
     if (progress.state === "failed") {
       const message = progress.error?.message || t("내보내기에 실패했습니다");
       job.fail(message);
-      notifyError(progress.error ?? message, { context: "export" });
+      announceEnd(live, message);
       return;
     }
     if (progress.state === "stopped") {
       job.fail(t("내보내기를 중지했습니다"));
       return;
     }
-    if (progress.items_done > itemsDone) {
-      before += lastRows;
-      itemsDone = progress.items_done;
-    }
-    lastRows = progress.rows;
-    const rows = before + progress.rows;
-    const seconds = (Date.now() - startedAt) / 1000;
-    const parts = [
-      ...(progress.item !== null ? [progress.item] : []),
-      ...(progress.rows > 0 ? [t("{count}행", { count: progress.rows.toLocaleString(uiLocale()) })] : []),
-      formatBytes(progress.bytes) ?? "",
-      ...(seconds >= 1 && rows > 0 ? [t("{count}행/초", { count: Math.round(rows / seconds).toLocaleString(uiLocale()) })] : []),
-    ];
-    job.update(rows, parts.join(" · "));
   }
 }
 

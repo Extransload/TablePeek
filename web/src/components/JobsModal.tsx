@@ -4,6 +4,7 @@ import { t, uiLocale } from "../i18n";
 import { cancelJob, clearFinishedJobs, subscribeJobs, type Job } from "../jobs";
 import { store } from "../store";
 import { ErrorNotice } from "./ErrorNotice";
+import { ExportLines, revealLabel } from "./ExportDock";
 import { StopIcon } from "./icons";
 
 interface JobsModalProps {
@@ -22,9 +23,6 @@ function formatWhen(time: number): string {
   const pad = (value: number): string => (value < 10 ? `0${value}` : String(value));
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
-
-// What the system's file manager is called where the page runs.
-const revealLabel = /Mac/.test(navigator.platform) ? "Finder에서 보기" : "폴더에서 보기";
 
 export function JobsModal({ onClose }: JobsModalProps) {
   const [jobs, setJobs] = useState<Job[]>([]);
@@ -87,23 +85,29 @@ export function JobsModal({ onClose }: JobsModalProps) {
                   ) : null}
                 </div>
                 {job.detail ? <div className="job-detail dim">{job.detail}</div> : null}
-                <div className="job-bar">
-                  <div
-                    className={`job-bar-fill${job.status === "error" ? " error" : job.status === "cancelled" ? " cancelled" : ""}`}
-                    style={{
-                      width: `${job.total > 0 ? Math.min(100, Math.round((job.done / job.total) * 100)) : job.status === "running" ? 5 : 100}%`,
-                    }}
-                  />
-                </div>
-                <div className="job-meta dim">
-                  {job.total > 0
-                    ? job.unit === "bytes"
-                      ? `${formatBytes(job.done)} / ${formatBytes(job.total)}`
-                      : `${job.done.toLocaleString(uiLocale())} / ${job.total.toLocaleString(uiLocale())}`
-                    : job.status === "running"
-                      ? t("진행 중…")
-                      : ""}
-                </div>
+                {job.export !== undefined ? (
+                  <ExportLines job={job} />
+                ) : (
+                  <>
+                    <div className="job-bar">
+                      <div
+                        className={`job-bar-fill${job.status === "error" ? " error" : job.status === "cancelled" ? " cancelled" : ""}`}
+                        style={{
+                          width: `${job.total > 0 ? Math.min(100, Math.round((job.done / job.total) * 100)) : job.status === "running" ? 5 : 100}%`,
+                        }}
+                      />
+                    </div>
+                    <div className="job-meta dim">
+                      {job.total > 0
+                        ? job.unit === "bytes"
+                          ? `${formatBytes(job.done)} / ${formatBytes(job.total)}`
+                          : `${job.done.toLocaleString(uiLocale())} / ${job.total.toLocaleString(uiLocale())}`
+                        : job.status === "running"
+                          ? t("진행 중…")
+                          : ""}
+                    </div>
+                  </>
+                )}
                 {job.file !== undefined ? (
                   <div className="job-meta job-file">
                     <span className="dim" title={job.file}>
