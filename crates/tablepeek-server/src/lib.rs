@@ -45,6 +45,7 @@ mod sql_literal;
 mod sql_restore;
 mod sql_split;
 pub mod store;
+mod table_batch;
 pub mod transfer;
 pub mod tunnel;
 pub mod ui_state;
@@ -884,6 +885,7 @@ pub fn app(state: AppState) -> Router {
         .merge(background::routes())
         .merge(export_job::routes())
         .merge(sql_restore::routes())
+        .merge(table_batch::routes())
         .layer(middleware::from_fn_with_state(state.clone(), token_guard))
         .layer(middleware::from_fn_with_state(state.clone(), host_guard))
         .with_state(state)

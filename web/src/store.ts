@@ -2239,6 +2239,61 @@ async function fetchTableDetail(
   );
 }
 
+// Many tables' structures, read by the server on a few connections side by
+// side. `onRead` hears of each as it lands (`done` of the names so far); a
+// table that failed maps to its error instead of a structure.
+async function fetchTableDetails(
+  conn: string,
+  names: string[],
+  onRead: (done: number, name: string) => void,
+  signal?: AbortSignal,
+): Promise<Map<string, TableDetail | ApiRequestError>> {
+  const read = new Map<string, TableDetail | ApiRequestError>();
+  if (names.length === 0) {
+    return read;
+  }
+  const response = await serverFetch(`/api/tables?conn=${encodeURIComponent(conn)}`, {
+    method: "POST",
+    body: JSON.stringify({ names }),
+    signal,
+  });
+  if (!response.ok || response.body === null) {
+    const body: unknown = await response.json().catch(() => null);
+    throw new ApiRequestError(appErrorFromBody(body, response.status));
+  }
+  let finished = false;
+  const handle = (line: string) => {
+    const item = JSON.parse(line) as { name?: string; detail?: TableDetail; error?: unknown; done?: boolean };
+    if (item.done === true) {
+      finished = true;
+      return;
+    }
+    const name = item.name ?? "";
+    read.set(name, item.detail ?? new ApiRequestError(appErrorFromBody({ error: item.error }, 500)));
+    onRead(read.size, name);
+  };
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let rest = "";
+  for (;;) {
+    const chunk = await reader.read();
+    if (chunk.done) {
+      break;
+    }
+    rest += chunk.value;
+    let from = 0;
+    for (let nl = rest.indexOf("\n"); nl !== -1; nl = rest.indexOf("\n", from)) {
+      handle(rest.slice(from, nl));
+      from = nl + 1;
+    }
+    rest = rest.slice(from);
+  }
+  // The server went away halfway through.
+  if (!finished) {
+    throw networkError();
+  }
+  return read;
+}
+
 async function fetchServer(conn: string): Promise<ServerInfo> {
   return api<ServerInfo>(`/api/server?conn=${encodeURIComponent(conn)}`);
 }
@@ -2997,6 +3052,7 @@ export const store = {
   fetchSchema,
   fetchRelations,
   fetchTableDetail,
+  fetchTableDetails,
   fetchServer,
   fetchObjects,
   fetchCount,

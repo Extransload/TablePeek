@@ -168,13 +168,13 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
       // as SQLite's and MySQL's do).
       const details = new Map<string, TableDetail>();
       const failures = new Map<string, unknown>();
-      for (const [index, table] of tables.entries()) {
-        planning.signal.throwIfAborted();
-        planning.prepare(index, tables.length, table);
-        try {
-          details.set(table, await store.fetchTableDetail(conn, table));
-        } catch (err) {
-          failures.set(table, err);
+      planning.prepare(0, tables.length, null);
+      const read = await store.fetchTableDetails(conn, tables, (done, table) => planning.prepare(done, tables.length, table), planning.signal);
+      for (const [table, detail] of read) {
+        if (detail instanceof Error) {
+          failures.set(table, detail);
+        } else {
+          details.set(table, detail);
         }
       }
       planning.signal.throwIfAborted();

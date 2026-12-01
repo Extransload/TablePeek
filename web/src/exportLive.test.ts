@@ -4,9 +4,11 @@ import {
   advanceExport,
   etaOf,
   exportFraction,
+  exportItemLine,
   formatDuration,
   formatEta,
   initialExport,
+  preparingExport,
   ratesOf,
   waitedMs,
   type ExportSample,
@@ -86,6 +88,16 @@ describe("export rates and time left", () => {
     expect(exportFraction({ ...planning, preparing: { done: 23, total: 100, item: "users" } })).toBe(0.23);
     // Every structure read, the plan on its way to the server: not full yet.
     expect(exportFraction({ ...planning, preparing: { done: 100, total: 100, item: null } })).toBe(0.99);
+  });
+
+  it("counts the structures read, not the one being read, while planning", () => {
+    const live = preparingExport("/tmp/db.sql", "db.sql", 103, true);
+    // Nothing read yet (connections still opening): no table to name.
+    expect(exportItemLine(live)).toBe("구조 읽는 중 0/103");
+    const reading = { ...live, preparing: { done: 23, total: 103, item: "users" } };
+    expect(exportItemLine(reading)).toBe("구조 읽는 중 23/103 · users");
+    // All read, the plan on its way to the server.
+    expect(exportItemLine({ ...live, preparing: { done: 103, total: 103, item: "zips" } })).toBe("준비 중…");
   });
 });
 

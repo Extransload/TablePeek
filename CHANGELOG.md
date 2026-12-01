@@ -4,6 +4,10 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Changed
+
+- **Exports and backups read table structures about five times faster.** Before writing, an export reads every table's columns and `CREATE TABLE`, a handful of queries a table. They were read one table at a time on the page's connection, so over a slow link (a cloud SQL proxy, an SSH tunnel) a hundred tables took tens of seconds; now the server reads them on up to six connections at once (the extra ones close when done). Measured with 30 ms between TablePeek and MySQL: 103 tables in 4.5 s instead of 25 s.
+
 ## [0.19.1] - 2026-12-01
 
 An export shows in the corner the moment you press Export, while its tables' structures are read.

@@ -252,15 +252,16 @@ export function exportFigures(live: ExportLive, running: boolean): string[] {
 export function exportItemLine(live: ExportLive): string | null {
   if (live.preparing !== null) {
     const { done, total, item } = live.preparing;
-    // No item: the page is only handing the plan over.
-    if (item === null) {
+    // Every structure read: the page is only handing the plan over.
+    if (done >= total) {
       return t("준비 중…");
     }
+    // "구조 읽는 중 23/103 · users": 23 read, users the last of them.
     const step = t("구조 읽는 중 {index}/{count}", {
-      index: Math.min(done + 1, total).toLocaleString(uiLocale()),
+      index: done.toLocaleString(uiLocale()),
       count: total.toLocaleString(uiLocale()),
     });
-    return `${step} · ${item}`;
+    return item === null ? step : `${step} · ${item}`;
   }
   if (live.items <= 1) {
     return null;

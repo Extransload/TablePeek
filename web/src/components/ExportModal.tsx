@@ -534,13 +534,24 @@ async function structureSql(conn: string, dialect: SqlDialect, item: Item, detai
     : unavailable(created.errors.join("; "));
 }
 
-async function detailOrNull(conn: string, table: string): Promise<TableDetail | null> {
-  try {
-    return await store.fetchTableDetail(conn, table);
-  } catch {
-    // The rows still export; only the key, types and structure are unknown.
-    return null;
+// The tables' structures, read together; a table whose structure can't be
+// read maps to nothing: its rows still export, only the key, types and
+// structure are unknown.
+async function detailsOf(
+  conn: string,
+  tables: string[],
+  planning?: Pick<PendingExport, "prepare" | "signal">,
+): Promise<Map<string, TableDetail>> {
+  const unique = [...new Set(tables)];
+  planning?.prepare(0, unique.length, null);
+  const read = await store.fetchTableDetails(conn, unique, (done, name) => planning?.prepare(done, unique.length, name), planning?.signal);
+  const details = new Map<string, TableDetail>();
+  for (const [name, detail] of read) {
+    if (!(detail instanceof Error)) {
+      details.set(name, detail);
+    }
   }
+  return details;
 }
 
 // The tables' sections, each with its structure (key, types, DDL). For SQL,
@@ -560,11 +571,14 @@ async function tableSections(
   const sql = format === "sql";
   const sections: Section[] = [];
   const foreign = new Map<string, TableDetailForeignKey[]>();
+  const details = await detailsOf(
+    conn,
+    items.filter((item) => item.kind === "table").map((item) => item.name),
+    planning,
+  );
   for (const [index, item] of items.entries()) {
-    planning?.signal.throwIfAborted();
-    planning?.prepare(index, items.length, item.name);
     const flag = flags[index];
-    const detail = item.kind === "table" ? await detailOrNull(conn, item.name) : null;
+    const detail = details.get(item.name) ?? null;
     const keys = detail?.foreign_keys ?? [];
     foreign.set(item.name, keys);
     sections.push({
@@ -635,11 +649,14 @@ async function resultSections(
   planning?: Pick<PendingExport, "prepare" | "signal">,
 ): Promise<Section[]> {
   const sections: Section[] = [];
-  for (const [index, entry] of entries.entries()) {
-    planning?.signal.throwIfAborted();
-    planning?.prepare(index, entries.length, entry.label);
+  const details = await detailsOf(
+    conn,
+    entries.flatMap((entry) => (entry.result.meta.sourceTable === null ? [] : [entry.result.meta.sourceTable])),
+    planning,
+  );
+  for (const entry of entries) {
     const source = entry.result.meta.sourceTable;
-    const detail = source === null ? null : await detailOrNull(conn, source);
+    const detail = source === null ? null : (details.get(source) ?? null);
     const columns = entry.result.meta.columns;
     // The columns that only tell rows apart (ClickHouse's _part) aren't data.
     const identity = dialect.rowIdentity ?? [];
