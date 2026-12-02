@@ -4,6 +4,11 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Fixed
+
+- **An export or a backup no longer leaves a table out.** A table whose structure couldn't be read (dropped after the window opened, or not readable with the connection's rights) was skipped with a comment in the file, so the dump looked whole and restored without it. Now the export or backup stops before writing anything and names the table.
+- **A restore that fails or is stopped ends at once.** The `INSERT`s running beside a failed one that come after it in the file are cancelled, and a stop cancels every one running, instead of letting them finish; a cancelled statement leaves none of its rows.
+
 ## [0.19.3] - 2026-12-02
 
 Restores put a dump's rows in over several connections at once, about 1.6 times as fast.

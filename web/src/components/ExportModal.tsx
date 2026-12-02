@@ -499,24 +499,29 @@ async function pageFile(setup: ExportSetup, sections: Section[], job: JobHandle)
   return setup.gzip ? gzipBlob(single) : single;
 }
 
+// A table's or view's CREATE statement. One that can't be had ends the
+// export: an SQL file without it would look whole and restore without it.
 async function structureSql(conn: string, dialect: SqlDialect, item: Item, detail: TableDetail | null): Promise<string[]> {
-  const unavailable = (reason: string): string[] => [`-- ${oneLine(item.name)}: structure skipped (${oneLine(reason)})`];
+  const unavailable = (reason: string): never => {
+    throw new Error(t("{table}의 구조를 읽지 못해 멈췄습니다: {error}", { table: item.name, error: reason }));
+  };
   if (item.kind === "view") {
+    let ddl: string;
     try {
       const definition = await store.fetchDefinition(conn, "view", item.name);
-      const ddl = definition.ddl?.trim() ?? "";
-      if (ddl === "") {
-        return unavailable("no definition");
-      }
-      // PostgreSQL gives the SELECT alone.
-      const create = /^create\b/i.test(ddl) ? ddl : `CREATE VIEW ${quoteIdentifier(item.name, dialect)} AS\n${ddl}`;
-      return [create.replace(/;?\s*$/, ";")];
+      ddl = definition.ddl?.trim() ?? "";
     } catch (err) {
-      return unavailable(errorOf(err, "could not read the definition"));
+      return unavailable(errorOf(err, t("구조를 불러오지 못했습니다")));
     }
+    if (ddl === "") {
+      return unavailable(t("정의가 없습니다"));
+    }
+    // PostgreSQL gives the SELECT alone.
+    const create = /^create\b/i.test(ddl) ? ddl : `CREATE VIEW ${quoteIdentifier(item.name, dialect)} AS\n${ddl}`;
+    return [create.replace(/;?\s*$/, ";")];
   }
   if (detail === null) {
-    return unavailable("could not read the structure");
+    return unavailable(t("구조를 불러오지 못했습니다"));
   }
   if (detail.ddl !== null) {
     return [detail.ddl.trim().replace(/;?$/, ";")];
@@ -534,21 +539,26 @@ async function structureSql(conn: string, dialect: SqlDialect, item: Item, detai
     : unavailable(created.errors.join("; "));
 }
 
-// The tables' structures, read together; a table whose structure can't be
-// read maps to nothing: its rows still export, only the key, types and
-// structure are unknown.
+// The tables' structures, read together. `required`: a table whose
+// structure can't be read ends the export (a table export's key, types and
+// DDL come from it); otherwise it maps to nothing, and only the key and
+// types of a result's source table are unknown.
 async function detailsOf(
   conn: string,
   tables: string[],
+  required: boolean,
   planning?: Pick<PendingExport, "prepare" | "signal">,
 ): Promise<Map<string, TableDetail>> {
   const unique = [...new Set(tables)];
   planning?.prepare(0, unique.length, null);
   const read = await store.fetchTableDetails(conn, unique, (done, name) => planning?.prepare(done, unique.length, name), planning?.signal);
   const details = new Map<string, TableDetail>();
-  for (const [name, detail] of read) {
-    if (!(detail instanceof Error)) {
+  for (const name of unique) {
+    const detail = read.get(name);
+    if (detail !== undefined && !(detail instanceof Error)) {
       details.set(name, detail);
+    } else if (required) {
+      throw new Error(t("{table}의 구조를 읽지 못해 멈췄습니다: {error}", { table: name, error: errorOf(detail, t("구조를 불러오지 못했습니다")) }));
     }
   }
   return details;
@@ -574,6 +584,7 @@ async function tableSections(
   const details = await detailsOf(
     conn,
     items.filter((item) => item.kind === "table").map((item) => item.name),
+    true,
     planning,
   );
   for (const [index, item] of items.entries()) {
@@ -652,6 +663,7 @@ async function resultSections(
   const details = await detailsOf(
     conn,
     entries.flatMap((entry) => (entry.result.meta.sourceTable === null ? [] : [entry.result.meta.sourceTable])),
+    false,
     planning,
   );
   for (const entry of entries) {

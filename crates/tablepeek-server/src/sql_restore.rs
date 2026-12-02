@@ -25,8 +25,10 @@
 //! others can't share (a transaction, LOCK TABLES, a temporary table,
 //! MySQL's /*!…*/ statements, a statement it doesn't know) has the rest of
 //! the file run in order on the page's connection, as everything did
-//! before. A failed INSERT stops the restore as a failed statement does;
-//! the few INSERTs after it that were already running may have run too.
+//! before. A failed INSERT stops the restore as a failed statement does,
+//! and cancels the INSERTs after it still running (a cancelled statement is
+//! undone as a whole); those after it that had already finished, three at
+//! most, stay. A Stop cancels every one running.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -76,6 +78,9 @@ struct Restore {
     statements: AtomicU64,
     bytes: AtomicU64,
     stop: AtomicBool,
+    /// The connections running INSERTs beside the page's, for a Stop to
+    /// cancel their statements too.
+    inserters: Mutex<Vec<Arc<dyn Driver>>>,
 }
 
 impl Restore {
@@ -264,6 +269,8 @@ struct Inserters {
     idle: Vec<Inserter>,
     /// Each on a task of its own, so they run while the file is read on.
     busy: FuturesUnordered<JoinHandle<Inserted>>,
+    /// The connection each running INSERT is on, by its number.
+    running: HashMap<u64, Arc<dyn Driver>>,
 }
 
 struct Inserter {
@@ -445,9 +452,14 @@ impl Runner<'_> {
                 let _ = tokio::time::timeout(CLOSE_LIMIT, driver.close()).await;
             }
         }
+        *lock(&self.restore.inserters) = idle
+            .iter()
+            .map(|inserter| inserter.driver.clone())
+            .collect();
         (!idle.is_empty()).then(|| Inserters {
             idle,
             busy: FuturesUnordered::new(),
+            running: HashMap::new(),
         })
     }
 
@@ -485,6 +497,7 @@ impl Runner<'_> {
         };
         let catch_up = self.session[inserter.applied..].to_vec();
         inserter.applied = self.session.len();
+        side.running.insert(number, inserter.driver.clone());
         side.busy.push(tokio::spawn(async move {
             let driver = inserter.driver.clone();
             let outcome = async {
@@ -526,6 +539,7 @@ impl Runner<'_> {
     /// page's. Only once they are idle.
     async fn close_side(&mut self) {
         if let Side::On(side) = std::mem::replace(&mut self.side, Side::Off) {
+            lock(&self.restore.inserters).clear();
             futures_util::future::join_all(side.idle.into_iter().map(|inserter| async move {
                 let _ = tokio::time::timeout(CLOSE_LIMIT, inserter.driver.close()).await;
             }))
@@ -570,7 +584,8 @@ impl Runner<'_> {
 }
 
 /// An INSERT run beside counted, its connection idle again; how it failed
-/// if it did.
+/// if it did. A failure cancels the INSERTs after it in the file that are
+/// still running.
 fn finish(
     side: &mut Inserters,
     done: Result<Inserted, JoinError>,
@@ -579,14 +594,16 @@ fn finish(
     let done = match done {
         Ok(done) => done,
         Err(err) => {
+            cancel_after(side, 0);
             return Some(Failure {
                 stage: Stage::Statement,
                 error: ApiError::new("internal", format!("INSERT를 실행하지 못했습니다: {err}")),
                 statement: None,
                 line: None,
-            })
+            });
         }
     };
+    side.running.remove(&done.number);
     side.idle.push(done.inserter);
     match done.outcome {
         Ok(()) => {
@@ -594,12 +611,28 @@ fn finish(
             restore.bytes.fetch_max(done.bytes, Ordering::SeqCst);
             None
         }
-        Err(err) => Some(Failure {
-            stage: Stage::Statement,
-            error: engine_error(err).1 .0,
-            statement: Some(done.number),
-            line: Some(done.line),
-        }),
+        // Cancelled by the Stop.
+        Err(_) if restore.stopped() => None,
+        Err(err) => {
+            cancel_after(side, done.number);
+            Some(Failure {
+                stage: Stage::Statement,
+                error: engine_error(err).1 .0,
+                statement: Some(done.number),
+                line: Some(done.line),
+            })
+        }
+    }
+}
+
+/// Cancels the running INSERTs that come after statement `number`.
+fn cancel_after(side: &Inserters, number: u64) {
+    for (_, driver) in side
+        .running
+        .iter()
+        .filter(|(running, _)| **running > number)
+    {
+        let _ = driver.cancel();
     }
 }
 
@@ -782,6 +815,9 @@ async fn stop(
     restore.stop.store(true, Ordering::SeqCst);
     if restore.running.load(Ordering::SeqCst) {
         slot.cancel_job();
+        for driver in lock(&restore.inserters).iter() {
+            let _ = driver.cancel();
+        }
     }
     Ok(Json(json!({ "ok": true })))
 }

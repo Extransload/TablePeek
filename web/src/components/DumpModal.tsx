@@ -166,16 +166,19 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
       // what they reference; each table's indexes follow its rows, and foreign
       // keys are added after all the rows (unless CREATE TABLE carries them,
       // as SQLite's and MySQL's do).
+      // A table whose structure can't be read ends the backup: a dump
+      // without it would look whole and restore without that table.
       const details = new Map<string, TableDetail>();
-      const failures = new Map<string, unknown>();
       planning.prepare(0, tables.length, null);
       const read = await store.fetchTableDetails(conn, tables, (done, table) => planning.prepare(done, tables.length, table), planning.signal);
-      for (const [table, detail] of read) {
-        if (detail instanceof Error) {
-          failures.set(table, detail);
-        } else {
-          details.set(table, detail);
+      for (const table of tables) {
+        const detail = read.get(table);
+        if (detail === undefined || detail instanceof Error) {
+          throw new Error(
+            t("{table}의 구조를 읽지 못해 멈췄습니다: {error}", { table, error: errorOf(detail, t("구조를 불러오지 못했습니다")) }),
+          );
         }
+        details.set(table, detail);
       }
       planning.signal.throwIfAborted();
       const keysAfter = includeDdl && !dialect.keysInCreate;
@@ -185,6 +188,9 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
       const plan: ExportItemPlan[] = [];
       for (const table of dependencyOrder(tables, (name) => details.get(name)?.foreign_keys.map((fk) => fk.ref_table) ?? [])) {
         const detail = details.get(table);
+        if (detail === undefined) {
+          continue;
+        }
         // Named as toSqlInserts names a table, for the INSERTs the server writes.
         const target = quoteIdentifier(table, dialect);
         const item = {
@@ -195,21 +201,6 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
           single_row: dialect.singleRowValues === true,
           own_session: true,
         };
-        if (detail === undefined) {
-          plan.push({
-            ...item,
-            before: lines([
-              // A multi-line reason would leave the comment and run as SQL on restore.
-              `-- ${table}: skipped (${errorOf(failures.get(table), "could not read the structure").replace(/\s+/g, " ")})`,
-              "",
-            ]),
-            select: null,
-            columns: [],
-            after: "",
-            expected_rows: null,
-          });
-          continue;
-        }
         const before = [`-- ${table}`];
         if (includeDdl) {
           if (detail.ddl !== null) {
