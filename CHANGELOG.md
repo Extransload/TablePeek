@@ -4,6 +4,10 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.19.6] - 2026-12-02
+
+PostgreSQL and SQL Server backups restore into a new database with their numbering, and a restore can no longer hang on its own INSERTs.
+
 ### Fixed
 
 - **PostgreSQL and SQL Server backups restore into a new database, numbering as before.** A backup's `CREATE TABLE` left out what numbers new rows: a PostgreSQL `serial` column was written with a default from a sequence the new database doesn't have (the restore failed at that table, even into the same database once the table was dropped), and identity columns (`GENERATED … AS IDENTITY`, SQL Server's `IDENTITY`) came back as plain columns. They are now written as `serial`, `GENERATED … AS IDENTITY` and `IDENTITY(seed,increment)`; the rows go in with their own ids (`SET IDENTITY_INSERT` on SQL Server, `GENERATED ALWAYS` lifted while they load on PostgreSQL) and the numbering then goes on after the largest. SQL Server's `CREATE TABLE` no longer names the database it was read from, so it restores into the database it runs on. Checked with TablePeek's restore and with `psql` and `sqlcmd`.
@@ -427,7 +431,8 @@ The first versioned release of TablePeek: a local-first database client with a R
 - **Releases.** Prebuilt archives for macOS (Apple silicon and Intel), Linux (x86_64 and aarch64), and Windows (x86_64) on GitHub Releases with `SHA256SUMS`, beside source builds.
 - **Version and updates.** `tablepeek --version` and `GET /api/version` report the version, commit, build kind (release or source), and target. An in-app notice says when a newer stable release is out, with a link to its notes, update steps for release and source installs, and "skip this version". GitHub Releases is checked at most once a day and nothing is shown when offline. Turn the check off under Settings > General or with `TABLEPEEK_NO_UPDATE_CHECK=1`; `TABLEPEEK_UPDATE_URL` points it at another endpoint.
 
-[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.19.5...HEAD
+[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.19.6...HEAD
+[0.19.6]: https://github.com/Extransload/TablePeek/compare/v0.19.5...v0.19.6
 [0.19.5]: https://github.com/Extransload/TablePeek/compare/v0.19.4...v0.19.5
 [0.19.4]: https://github.com/Extransload/TablePeek/compare/v0.19.3...v0.19.4
 [0.19.3]: https://github.com/Extransload/TablePeek/compare/v0.19.2...v0.19.3
