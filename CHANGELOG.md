@@ -4,6 +4,10 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.19.3] - 2026-12-02
+
+Restores put a dump's rows in over several connections at once, about 1.6 times as fast.
+
 ### Changed
 
 - **Restoring a dump is about 1.6 times as fast.** A restore ran every statement one after another on one connection, so the database wrote rows on one thread. Now its `INSERT INTO` statements go in over four more connections at once (MySQL, MariaDB, PostgreSQL, SQL Server), and everything else still runs in file order after the rows before it. A 700 MB MySQL dump restores in 15 seconds instead of 25. Files that need one session (a transaction, `LOCK TABLES`, mysqldump's `/*!…*/` lines) run as before.
@@ -398,7 +402,8 @@ The first versioned release of TablePeek: a local-first database client with a R
 - **Releases.** Prebuilt archives for macOS (Apple silicon and Intel), Linux (x86_64 and aarch64), and Windows (x86_64) on GitHub Releases with `SHA256SUMS`, beside source builds.
 - **Version and updates.** `tablepeek --version` and `GET /api/version` report the version, commit, build kind (release or source), and target. An in-app notice says when a newer stable release is out, with a link to its notes, update steps for release and source installs, and "skip this version". GitHub Releases is checked at most once a day and nothing is shown when offline. Turn the check off under Settings > General or with `TABLEPEEK_NO_UPDATE_CHECK=1`; `TABLEPEEK_UPDATE_URL` points it at another endpoint.
 
-[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.19.2...HEAD
+[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.19.3...HEAD
+[0.19.3]: https://github.com/Extransload/TablePeek/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/Extransload/TablePeek/compare/v0.19.1...v0.19.2
 [0.19.1]: https://github.com/Extransload/TablePeek/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/Extransload/TablePeek/compare/v0.18.0...v0.19.0
