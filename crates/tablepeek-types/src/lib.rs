@@ -230,6 +230,12 @@ pub struct ColumnSchema {
     /// MySQL ENUM and SET); filled by table detail only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enum_values: Option<Vec<String>>,
+    /// How the column numbers new rows by itself, where the engine says:
+    /// PostgreSQL's "always" or "by default" (GENERATED … AS IDENTITY) and
+    /// "serial" (a default from a sequence the column owns), SQL Server's
+    /// "IDENTITY(seed,increment)". Filled by table detail only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
 }
 
 /// 테이블 스키마 (스키마 브라우저)

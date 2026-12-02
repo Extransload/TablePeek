@@ -546,6 +546,7 @@ pub(crate) async fn schema(
                     .unwrap_or(false),
                 default: row.get::<Option<String>, _>(6).flatten(),
                 enum_values: None,
+                identity: None,
             });
     }
     let mut out = Vec::with_capacity(entries.len());
@@ -1123,6 +1124,7 @@ pub(crate) async fn table_detail(
                 .unwrap_or(false),
             default: row.get::<Option<String>, _>(4).flatten(),
             enum_values: row.get::<String, _>(1).as_deref().and_then(enum_values),
+            identity: None,
         })
         .collect::<Vec<_>>();
 

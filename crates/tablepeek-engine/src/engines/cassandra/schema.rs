@@ -334,6 +334,7 @@ fn column_schema(column: &ColumnInfo) -> ColumnSchema {
         pk: column.kind.is_key(),
         default: None,
         enum_values: None,
+        identity: None,
     }
 }
 

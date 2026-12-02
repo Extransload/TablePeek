@@ -261,6 +261,15 @@ impl MsConn<'_> {
         self.client.query(sql, params).await
     }
 
+    /// `sql` as a batch of its own, not an sp_executesql call.
+    async fn simple_query<'q>(
+        &'q mut self,
+        sql: &'q str,
+    ) -> Result<QueryStream<'q>, tiberius::error::Error> {
+        self.log.record(sql, Dialect::Mssql);
+        self.client.simple_query(sql).await
+    }
+
     async fn execute(
         &mut self,
         sql: &str,
@@ -388,7 +397,13 @@ const COLUMN_SQL: &str = catalog_sql!(
                   AND kcu.TABLE_SCHEMA = c.TABLE_SCHEMA
                   AND kcu.TABLE_NAME = c.TABLE_NAME
                   AND kcu.COLUMN_NAME = c.COLUMN_NAME
-            ) THEN 1 ELSE 0 END AS is_pk
+            ) THEN 1 ELSE 0 END AS is_pk,
+            CASE WHEN COLUMNPROPERTY(OBJECT_ID(QUOTENAME(c.TABLE_SCHEMA) + '.' + QUOTENAME(c.TABLE_NAME)),
+                                     c.COLUMN_NAME, 'IsIdentity') = 1
+                 THEN CONCAT('IDENTITY(',
+                             CAST(IDENT_SEED(QUOTENAME(c.TABLE_SCHEMA) + '.' + QUOTENAME(c.TABLE_NAME)) AS varchar(40)), ',',
+                             CAST(IDENT_INCR(QUOTENAME(c.TABLE_SCHEMA) + '.' + QUOTENAME(c.TABLE_NAME)) AS varchar(40)), ')')
+            END AS identity_spec
      FROM INFORMATION_SCHEMA.COLUMNS c
      WHERE c.TABLE_SCHEMA = @P1 AND c.TABLE_NAME = @P2
      ORDER BY c.ORDINAL_POSITION"
@@ -547,6 +562,7 @@ pub(crate) async fn schema(
                     pk,
                     default,
                     enum_values: None,
+                    identity: None,
                 }
             })
             .collect();
@@ -606,7 +622,10 @@ pub(crate) async fn query(
     // USE, DDL, COMMIT/ROLLBACK and the like.
     inner.sources.before_statement(sql, Dialect::Mssql);
     let outcome: Result<(), tiberius::error::Error> = async {
-        let mut stream = client.query(sql, &[]).await?;
+        // A batch of its own, as SSMS and sqlcmd send one, rather than an
+        // sp_executesql call: a SET in it (IDENTITY_INSERT, NOCOUNT, an
+        // isolation level) lasts for the session, not just for the call.
+        let mut stream = client.simple_query(sql).await?;
         while let Some(item) = stream.next().await {
             match item? {
                 QueryItem::Metadata(result_meta) => {
@@ -1043,6 +1062,7 @@ pub(crate) async fn table_detail(
                 pk,
                 default,
                 enum_values: None,
+                identity: cd_string(values.get(8)),
             }
         })
         .collect::<Vec<_>>();
@@ -1249,7 +1269,9 @@ pub(crate) async fn table_detail(
         });
     }
 
-    let table_ref = qualified(&inner.database, &schema, &table_name);
+    // Without the database: a dump of it restores into whichever database
+    // it is run on, as its INSERTs do.
+    let table_ref = qualified("", &schema, &table_name);
     Ok(TableDetail {
         name: if schema_part.is_some() {
             format!("{schema}.{table_name}")
@@ -1559,6 +1581,8 @@ pub(crate) async fn kill_session(inner: &MssqlInner, id: u64) -> Result<(), Engi
     Ok(())
 }
 
+/// The table's CREATE TABLE from its columns, an identity column with its
+/// seed and increment.
 fn build_create_table(table_ref: &str, _schema: &str, columns: &[ColumnSchema]) -> String {
     let mut lines = Vec::new();
     let mut pk_columns = Vec::new();
@@ -1568,6 +1592,10 @@ fn build_create_table(table_ref: &str, _schema: &str, columns: &[ColumnSchema]) 
             quote_ident(&column.name),
             column.decl_type.as_deref().unwrap_or("nvarchar(max)")
         );
+        if let Some(identity) = column.identity.as_deref() {
+            line.push(' ');
+            line.push_str(identity);
+        }
         if column.not_null {
             line.push_str(" NOT NULL");
         }

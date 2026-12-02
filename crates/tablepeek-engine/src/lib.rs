@@ -1919,6 +1919,7 @@ fn schema_sync(inner: &SqliteInner, include_system: bool) -> Result<Vec<TableSch
                     pk: row.get::<_, i64>(5)? > 0,
                     default: row.get(4)?,
                     enum_values: None,
+                    identity: None,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -2737,6 +2738,7 @@ fn table_detail_sync(inner: &SqliteInner, name: &str) -> Result<TableDetail, Eng
             pk: row.get::<_, i64>(5)? > 0,
             default: row.get(4)?,
             enum_values: None,
+            identity: None,
         })
     })? {
         columns.push(row?);

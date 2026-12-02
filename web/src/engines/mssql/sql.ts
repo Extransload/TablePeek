@@ -122,6 +122,12 @@ export const sql: SqlDialect = {
   columnDefaults: ["GETDATE()", "SYSDATETIME()", "NEWID()"],
 
   keysInCreate: false,
+  // An identity column takes the rows' own values only while
+  // IDENTITY_INSERT is on; the server moves its numbering past them.
+  identityLoad: (table, columns) =>
+    columns.some((column) => column.identity !== undefined && column.identity !== null)
+      ? { before: [`SET IDENTITY_INSERT ${quoteIdent(sql, table)} ON`], after: [`SET IDENTITY_INSERT ${quoteIdent(sql, table)} OFF`] }
+      : { before: [], after: [] },
 
   templates: {
     view: "CREATE VIEW dbo.v_name AS\nSELECT 1 AS one;",

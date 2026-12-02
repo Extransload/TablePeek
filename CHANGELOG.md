@@ -4,6 +4,13 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Fixed
+
+- **PostgreSQL and SQL Server backups restore into a new database, numbering as before.** A backup's `CREATE TABLE` left out what numbers new rows: a PostgreSQL `serial` column was written with a default from a sequence the new database doesn't have (the restore failed at that table, even into the same database once the table was dropped), and identity columns (`GENERATED … AS IDENTITY`, SQL Server's `IDENTITY`) came back as plain columns. They are now written as `serial`, `GENERATED … AS IDENTITY` and `IDENTITY(seed,increment)`; the rows go in with their own ids (`SET IDENTITY_INSERT` on SQL Server, `GENERATED ALWAYS` lifted while they load on PostgreSQL) and the numbering then goes on after the largest. SQL Server's `CREATE TABLE` no longer names the database it was read from, so it restores into the database it runs on. Checked with TablePeek's restore and with `psql` and `sqlcmd`.
+- **SQL Server keeps a `SET` for the session.** Statements were sent as `sp_executesql` calls, which take back a `SET` (`IDENTITY_INSERT`, `NOCOUNT`, an isolation level) when they end; they now go as a batch, as SSMS and `sqlcmd` send them.
+- **A restore whose `INSERT`s wait on each other no longer hangs.** Two `INSERT`s running side by side with the same key (a broken file) could wait on one another for good on PostgreSQL. An `INSERT` that waits more than five seconds for a lock now runs again, with everything after it, one at a time, so the restore ends as running the file in order would. SQL Server restores run one statement at a time, as its `INSERT`s into one table wait on each other there.
+- **A restore that fails before its file is fully sent says where it stopped.** The browser saw the answer as a broken upload and the window showed nothing; the server now reads the rest of the file first.
+
 ## [0.19.5] - 2026-12-02
 
 A failed or stopped restore leaves exactly the file up to where it stopped, and MySQL dumps write line breaks in text as escapes so any client restores them exactly.

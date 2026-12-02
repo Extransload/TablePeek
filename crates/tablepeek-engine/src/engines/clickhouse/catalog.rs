@@ -144,6 +144,7 @@ fn column_of(row: &[Value], offset: usize, key_columns: bool) -> ColumnSchema {
         pk: key_columns && in_key,
         default: default_text(&text_at(row, offset + 2), &text_at(row, offset + 3)),
         enum_values: None,
+        identity: None,
         decl_type: Some(declared),
     }
 }

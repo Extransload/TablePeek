@@ -36,7 +36,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use axum::body::Body;
+use axum::body::{Body, BodyDataStream};
 use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Json;
@@ -270,18 +270,27 @@ enum Side {
 /// order: an INSERT is committed only once every one before it is, and none
 /// past a failure or a Stop. What a restore leaves is then always the file
 /// up to a statement, as when the statements run one after another.
+///
+/// An INSERT can wait on a lock a later one holds, uncommitted until the
+/// earlier commits (the same key in both, which a broken file has): the
+/// connections wait at most `lock_limit` for a lock, and an INSERT that hit
+/// it is run again, with every one after it, in order on the page's
+/// connection, as if they had never run beside.
 struct Inserters {
     idle: Vec<Inserter>,
     /// Each on a task of its own, so they run while the file is read on.
     busy: FuturesUnordered<JoinHandle<Inserted>>,
     /// The INSERTs started and not yet committed or rolled back, in file
-    /// order.
-    order: VecDeque<u64>,
+    /// order, with their statements, to run again after a lock conflict.
+    order: VecDeque<(u64, FileStatement)>,
     /// Those done and waiting for the ones before them to commit, their
     /// transactions open.
     waiting: HashMap<u64, Inserted>,
     /// The earliest failure; nothing from it on is committed.
     failure: Option<Failure>,
+    /// The earliest INSERT that waited too long on a lock; nothing from it
+    /// on is committed, and it runs again from there.
+    conflict: Option<u64>,
 }
 
 struct Inserter {
@@ -300,18 +309,49 @@ struct Inserted {
     outcome: Result<(), EngineError>,
 }
 
+/// Statements to run (again) in order on the page's connection, with the
+/// numbers they were read under.
+type Replay = Vec<(u64, FileStatement)>;
+
 impl Runner<'_> {
     /// Runs the statements as the body brings them. Ok also when stopped:
     /// stopping isn't a failure.
     async fn run(&mut self, body: Body, reader: StatementReader) -> Result<(), Failure> {
         let read = self.read_all(body, reader).await;
         let settled = self.settle().await;
+        let ran = match (read, settled) {
+            (Err(failure), _) | (Ok(()), Err(failure)) => Err(failure),
+            (Ok(()), Ok(replay)) => {
+                self.close_side().await;
+                self.run_queue(replay.into_iter().map(|(n, s)| (Some(n), s)).collect())
+                    .await
+                    .map(drop)
+            }
+        };
         self.close_side().await;
-        read.and(settled)
+        ran
     }
 
-    async fn read_all(&mut self, body: Body, mut reader: StatementReader) -> Result<(), Failure> {
+    async fn read_all(&mut self, body: Body, reader: StatementReader) -> Result<(), Failure> {
         let mut data = body.into_data_stream();
+        let ran = self.read_from(&mut data, reader).await;
+        // A failure answers before the upload is done, and a browser that
+        // is still sending sees the answer as a cut connection: the rest is
+        // read (and dropped) first, so the page learns where it stopped.
+        if ran
+            .as_ref()
+            .is_err_and(|failure| !matches!(failure.stage, Stage::Read))
+        {
+            while let Some(Ok(_)) = data.next().await {}
+        }
+        ran
+    }
+
+    async fn read_from(
+        &mut self,
+        data: &mut BodyDataStream,
+        mut reader: StatementReader,
+    ) -> Result<(), Failure> {
         while let Some(piece) = data.next().await {
             let piece = piece.map_err(|err| Failure {
                 stage: Stage::Read,
@@ -322,23 +362,32 @@ impl Runner<'_> {
                 statement: None,
                 line: None,
             })?;
-            if !self.run_statements(reader.push(&piece)).await? {
+            let statements = reader.push(&piece).into_iter().map(|s| (None, s)).collect();
+            if !self.run_queue(statements).await? {
                 return Ok(());
             }
         }
-        self.run_statements(reader.finish()).await?;
+        let statements = reader.finish().into_iter().map(|s| (None, s)).collect();
+        self.run_queue(statements).await?;
         Ok(())
     }
 
-    /// Runs `statements` in order; false once stopped.
-    async fn run_statements(&mut self, statements: Vec<FileStatement>) -> Result<bool, Failure> {
-        let (slot, restore) = (self.slot, self.restore);
-        for statement in statements {
+    /// Runs `queue` in order; false once stopped. A statement comes with
+    /// its number when it runs again after a lock conflict, without one
+    /// when it is new from the file.
+    async fn run_queue(
+        &mut self,
+        mut queue: VecDeque<(Option<u64>, FileStatement)>,
+    ) -> Result<bool, Failure> {
+        let restore = self.restore;
+        while let Some((given, statement)) = queue.pop_front() {
             if restore.stopped() {
                 return Ok(false);
             }
-            self.read += 1;
-            let number = self.read;
+            let number = given.unwrap_or_else(|| {
+                self.read += 1;
+                self.read
+            });
             let failed = |error: ApiError| Failure {
                 stage: Stage::Statement,
                 error,
@@ -358,46 +407,76 @@ impl Runner<'_> {
                 Side::Off => Kind::Serial,
                 _ => kind_of(&statement.text, self.dialect),
             };
-            if kind == Kind::Insert && self.side_ready().await {
-                self.insert_beside(statement, number).await?;
-                continue;
-            }
-            // Everything before it done first, so it sees what they did.
-            self.settle().await?;
-            match kind {
-                Kind::Session => self.session.push(statement.text.as_str().into()),
-                Kind::Serial => self.close_side().await,
-                Kind::Insert | Kind::Barrier => {}
-            }
-            self.leading =
-                self.leading && first_word(&statement.text).eq_ignore_ascii_case("PRAGMA");
-            // A MySQL or Oracle DDL statement commits the transaction before
-            // it runs, so one is opened again before the next statement.
-            let in_one = self.one.is_some() && !self.leading;
-            let outcome = {
-                let _inflight = InflightGuard::new(slot.inflight.clone());
-                slot.gated(Holder::Job, true, async {
-                    if in_one && !slot.engine.in_tx().await? {
-                        slot.engine.begin_tx().await?;
-                    }
-                    slot.engine.query(&statement.text, EXEC_MAX_ROWS).await
-                })
-                .await
-            };
-            match outcome {
-                Ok(_) => {
-                    restore.statements.fetch_add(1, Ordering::SeqCst);
-                    restore
-                        .bytes
-                        .fetch_max(statement.bytes_read, Ordering::SeqCst);
+            let replay = if kind == Kind::Insert && self.side_ready().await {
+                match self.insert_beside(statement, number).await? {
+                    None => continue,
+                    Some(replay) => replay,
                 }
-                // Stop cancelled the statement in flight: it failed because it
-                // was stopped.
-                Err(_) if restore.stopped() => return Ok(false),
-                Err(err) => return Err(failed(engine_error(err).1 .0)),
+            } else {
+                // Everything before it done first, so it sees what they did.
+                let mut replay = self.settle().await?;
+                if !replay.is_empty() {
+                    replay.push((number, statement));
+                    replay
+                } else {
+                    self.run_here(kind, &statement, number).await?;
+                    continue;
+                }
+            };
+            // A lock conflict: from the INSERT that hit it on, in order here.
+            self.close_side().await;
+            for (number, statement) in replay.into_iter().rev() {
+                queue.push_front((Some(number), statement));
             }
         }
         Ok(true)
+    }
+
+    /// Runs a statement on the page's connection, every one before it done.
+    async fn run_here(
+        &mut self,
+        kind: Kind,
+        statement: &FileStatement,
+        number: u64,
+    ) -> Result<(), Failure> {
+        let (slot, restore) = (self.slot, self.restore);
+        match kind {
+            Kind::Session => self.session.push(statement.text.as_str().into()),
+            Kind::Serial => self.close_side().await,
+            Kind::Insert | Kind::Barrier => {}
+        }
+        self.leading = self.leading && first_word(&statement.text).eq_ignore_ascii_case("PRAGMA");
+        // A MySQL or Oracle DDL statement commits the transaction before
+        // it runs, so one is opened again before the next statement.
+        let in_one = self.one.is_some() && !self.leading;
+        let outcome = {
+            let _inflight = InflightGuard::new(slot.inflight.clone());
+            slot.gated(Holder::Job, true, async {
+                if in_one && !slot.engine.in_tx().await? {
+                    slot.engine.begin_tx().await?;
+                }
+                slot.engine.query(&statement.text, EXEC_MAX_ROWS).await
+            })
+            .await
+        };
+        match outcome {
+            Ok(_) => {
+                restore.statements.fetch_add(1, Ordering::SeqCst);
+                restore
+                    .bytes
+                    .fetch_max(statement.bytes_read, Ordering::SeqCst);
+                Ok(())
+            }
+            // Stop cancelled the statement in flight: it failed because it
+            // was stopped (the next statement sees the Stop).
+            Err(_) if restore.stopped() => Ok(()),
+            Err(err) => Err(Failure {
+                stage: Stage::Statement,
+                error: engine_error(err).1 .0,
+                statement: Some(number),
+                line: Some(statement.line),
+            }),
+        }
     }
 
     /// Whether INSERTs can run beside the page's connection, opening the
@@ -418,7 +497,7 @@ impl Runner<'_> {
     /// way to ask, a transaction open on the page's connection (its INSERTs
     /// belong in it), or no connection to be had.
     async fn open_side(&self) -> Option<Inserters> {
-        let probe = where_probe(self.dialect)?;
+        let (probe, lock_limit) = beside(self.dialect)?;
         let slot = self.slot;
         if slot.engine.in_tx().await.unwrap_or(true) {
             return None;
@@ -449,6 +528,7 @@ impl Runner<'_> {
                 for statement in &self.session {
                     sql.query(statement, EXEC_MAX_ROWS).await.ok()?;
                 }
+                sql.query(lock_limit, 1).await.ok()?;
                 sql.query(probe, 1)
                     .await
                     .ok()
@@ -471,40 +551,47 @@ impl Runner<'_> {
             order: VecDeque::new(),
             waiting: HashMap::new(),
             failure: None,
+            conflict: None,
         })
     }
 
     /// Starts `statement` on an idle inserting connection, waiting for one
-    /// if none is.
+    /// if none is. Some after a lock conflict: the statements to run again
+    /// in order on the page's connection, `statement` last.
     async fn insert_beside(
         &mut self,
         statement: FileStatement,
         number: u64,
-    ) -> Result<(), Failure> {
+    ) -> Result<Option<Replay>, Failure> {
         let restore = self.restore;
         let Side::On(side) = &mut self.side else {
-            return Ok(());
+            return Ok(Some(vec![(number, statement)]));
         };
-        // Those done by now; a failure among them stops the restore before
-        // any more start.
+        // Those done by now; a failure or a conflict among them stops the
+        // INSERTs beside before any more start.
         while let Some(Some(done)) = side.busy.next().now_or_never() {
             side.absorb(done, restore).await;
         }
-        while side.failure.is_none() && side.idle.is_empty() {
+        while side.failure.is_none() && side.conflict.is_none() && side.idle.is_empty() {
             let Some(done) = side.busy.next().await else {
                 break;
             };
             side.absorb(done, restore).await;
         }
-        if side.failure.is_some() {
-            return self.settle().await;
-        }
-        let Some(mut inserter) = side.idle.pop() else {
-            return Ok(());
+        let Some(mut inserter) = side
+            .idle
+            .pop()
+            .filter(|_| side.failure.is_none() && side.conflict.is_none())
+        else {
+            let mut replay = self.settle().await?;
+            replay.push((number, statement));
+            return Ok(Some(replay));
         };
         let catch_up = self.session[inserter.applied..].to_vec();
         inserter.applied = self.session.len();
-        side.order.push_back(number);
+        let lock_limit = beside(self.dialect).map(|(_, limit)| limit);
+        let (text, line, bytes) = (statement.text.clone(), statement.line, statement.bytes_read);
+        side.order.push_back((number, statement));
         lock(&restore.inserting).insert(number, inserter.driver.clone());
         side.busy.push(tokio::spawn(async move {
             let driver = inserter.driver.clone();
@@ -515,8 +602,12 @@ impl Runner<'_> {
                 for setting in &catch_up {
                     sql.query(setting, EXEC_MAX_ROWS).await?;
                 }
+                // The file's own settings may have lifted the bound.
+                if let Some(limit) = lock_limit.filter(|_| !catch_up.is_empty()) {
+                    sql.query(limit, 1).await?;
+                }
                 sql.tx(TxOp::Begin).await?;
-                if let Err(err) = sql.query(&statement.text, EXEC_MAX_ROWS).await {
+                if let Err(err) = sql.query(&text, EXEC_MAX_ROWS).await {
                     let _ = sql.tx(TxOp::Rollback).await;
                     return Err(err);
                 }
@@ -526,21 +617,23 @@ impl Runner<'_> {
             Inserted {
                 inserter,
                 number,
-                line: statement.line,
-                bytes: statement.bytes_read,
+                line,
+                bytes,
                 outcome,
             }
         }));
-        Ok(())
+        Ok(None)
     }
 
     /// Waits for the INSERTs running beside, commits those before the
-    /// earliest failure (all of them if none failed and no Stop came) and
-    /// rolls back the rest; that failure, if one came.
-    async fn settle(&mut self) -> Result<(), Failure> {
+    /// earliest failure or conflict (all of them if none came and no Stop)
+    /// and rolls back the rest. The failure if it came first; after a
+    /// conflict, the statements to run again in order on the page's
+    /// connection, from the one that hit it.
+    async fn settle(&mut self) -> Result<Replay, Failure> {
         let restore = self.restore;
         let Side::On(side) = &mut self.side else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         while let Some(done) = side.busy.next().await {
             side.absorb(done, restore).await;
@@ -551,8 +644,20 @@ impl Runner<'_> {
             }
             side.idle.push(left.inserter);
         }
-        side.order.clear();
-        side.failure.take().map_or(Ok(()), Err)
+        let order = std::mem::take(&mut side.order);
+        match (side.failure.take(), side.conflict.take()) {
+            (Some(failure), Some(conflict))
+                if failure.statement.is_none_or(|failed| failed <= conflict) =>
+            {
+                Err(failure)
+            }
+            (Some(failure), None) => Err(failure),
+            (_, Some(conflict)) if !restore.stopped() => Ok(order
+                .into_iter()
+                .filter(|(number, _)| *number >= conflict)
+                .collect()),
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// Closes the inserting connections; the rest of the file runs on the
@@ -647,6 +752,14 @@ impl Inserters {
             }
             // Cancelled by the Stop: nothing more is committed anyway.
             Err(_) if restore.stopped() => self.idle.push(inserter),
+            // It may wait on a later INSERT, uncommitted until it is: from
+            // here on in order on the page's connection.
+            Err(err) if lock_waited(&err) => {
+                self.idle.push(inserter);
+                let conflict = self.conflict.map_or(number, |earlier| earlier.min(number));
+                self.conflict = Some(conflict);
+                cancel_after(restore, conflict);
+            }
             Err(err) => {
                 self.idle.push(inserter);
                 self.fail(
@@ -666,7 +779,7 @@ impl Inserters {
     /// Commits, in file order, the INSERTs done whose every predecessor is
     /// committed, up to the earliest failure or a Stop.
     async fn commit_ready(&mut self, restore: &Restore) {
-        while let Some(&next) = self.order.front() {
+        while let Some(next) = self.order.front().map(|(number, _)| *number) {
             if restore.stopped() || self.blocks(next) {
                 return;
             }
@@ -697,11 +810,13 @@ impl Inserters {
         }
     }
 
-    /// Whether the failure so far keeps statement `number` from committing.
+    /// Whether the failure or conflict so far keeps statement `number` from
+    /// committing.
     fn blocks(&self, number: u64) -> bool {
         self.failure
             .as_ref()
             .is_some_and(|failure| failure.statement.is_none_or(|failed| number >= failed))
+            || self.conflict.is_some_and(|conflict| number >= conflict)
     }
 
     /// Keeps the earliest failure, and cancels the INSERTs running after it:
@@ -714,15 +829,30 @@ impl Inserters {
         {
             return;
         }
-        let from = failure.statement.unwrap_or(0);
-        for (_, driver) in lock(&restore.inserting)
-            .iter()
-            .filter(|(running, _)| **running > from)
-        {
-            let _ = driver.cancel();
-        }
+        cancel_after(restore, failure.statement.unwrap_or(0));
         self.failure = Some(failure);
     }
+}
+
+/// Cancels the INSERTs running beside that come after statement `number`.
+fn cancel_after(restore: &Restore, number: u64) {
+    for (_, driver) in lock(&restore.inserting)
+        .iter()
+        .filter(|(running, _)| **running > number)
+    {
+        let _ = driver.cancel();
+    }
+}
+
+/// A statement that waited too long for a lock (`beside`'s bound), or was
+/// picked to end a deadlock: PostgreSQL's 55P03 and 40P01, MySQL's 1205
+/// and 1213.
+fn lock_waited(err: &EngineError) -> bool {
+    let EngineError::Driver { code, fields, .. } = err else {
+        return false;
+    };
+    matches!(code.as_deref(), Some("55P03" | "40P01"))
+        || matches!(fields.server_code, Some(1205 | 1213))
 }
 
 /// What a statement is to running INSERTs side by side.
@@ -768,6 +898,17 @@ fn kind_of(sql: &str, dialect: Dialect) -> Kind {
             Kind::Session
         };
     }
+    // A sequence moved past a table's rows (a dump's, pg_dump's): what it
+    // changes is the database's, not the session's.
+    let call = code[word.len()..].trim_start();
+    let call = call.strip_prefix("pg_catalog.").unwrap_or(call);
+    if is(word, "SELECT")
+        && call
+            .get(..7)
+            .is_some_and(|name| name.eq_ignore_ascii_case("setval("))
+    {
+        return Kind::Barrier;
+    }
     // A temporary table is the session's own.
     if is(word, "CREATE")
         && ["TEMPORARY", "TEMP", "GLOBAL", "LOCAL"]
@@ -787,16 +928,21 @@ fn kind_of(sql: &str, dialect: Dialect) -> Kind {
     }
 }
 
-/// A statement that tells where a session is: its database, and its schema
-/// path where the engine has one. None for engines whose INSERTs aren't
-/// spread out.
-fn where_probe(dialect: Dialect) -> Option<&'static str> {
+/// For an engine whose INSERTs go side by side: a statement telling where a
+/// session is (its database, and its schema path where the engine has one),
+/// and the bound on how long an inserting connection waits for a lock.
+/// None elsewhere: SQL Server's INSERTs into one table, each in a
+/// transaction left open, wait on one another until one gives up.
+fn beside(dialect: Dialect) -> Option<(&'static str, &'static str)> {
     match dialect {
-        Dialect::MySql => Some("SELECT DATABASE()"),
-        Dialect::Postgres => {
-            Some("SELECT current_database() || '/' || current_setting('search_path')")
-        }
-        Dialect::Mssql => Some("SELECT DB_NAME()"),
+        Dialect::MySql => Some((
+            "SELECT DATABASE()",
+            "SET SESSION innodb_lock_wait_timeout = 5",
+        )),
+        Dialect::Postgres => Some((
+            "SELECT current_database() || '/' || current_setting('search_path')",
+            "SET lock_timeout = '5s'",
+        )),
         _ => None,
     }
 }
@@ -920,6 +1066,15 @@ mod tests {
             Kind::Barrier
         );
         assert_eq!(kind("INSERT IGNORE INTO t VALUES (1)"), Kind::Barrier);
+        assert_eq!(
+            kind("SELECT setval(pg_get_serial_sequence('\"t\"', 'id'), (SELECT MAX(\"id\") FROM \"t\"))"),
+            Kind::Barrier
+        );
+        assert_eq!(
+            kind("SELECT pg_catalog.setval('public.t_id_seq', 42, true)"),
+            Kind::Barrier
+        );
+        assert_eq!(kind("SET IDENTITY_INSERT [t] ON"), Kind::Session);
         // What only the page's session would hold, or a mysqldump file's
         // executable comments: everything from there on in order.
         for sql in [

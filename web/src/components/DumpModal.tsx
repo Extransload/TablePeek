@@ -217,6 +217,11 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
             }
           }
         }
+        // The rows' own values into columns that number rows themselves.
+        const load = includeData ? dialect.identityLoad?.(table, detail.columns) : undefined;
+        for (const statement of load?.before ?? []) {
+          before.push(`${statement};`);
+        }
         let select: string | null = null;
         if (includeData) {
           const pkIndex = detail.indexes.find((index) => index.primary);
@@ -231,6 +236,9 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
         const numeric = declaredAs("number", names, detail, dialect);
         const binary = declaredAs("binary", names, detail, dialect);
         const after = includeDdl ? dumpIndexSql(dialect, table, detail).map((statement) => `${statement};`) : [];
+        for (const statement of load?.after ?? []) {
+          after.push(`${statement};`);
+        }
         plan.push({
           ...item,
           before: lines(before),
@@ -602,7 +610,7 @@ export function DumpModal({ conn, meta, dialect, initialTab, onClose, onRestored
                     })
                   : restoreInOne && transactional
                     ? t("문장마다 커밋하지 않고 끝에 한 번 커밋해 빠릅니다. 실패하거나 중지하면 모두 되돌립니다(MySQL·MariaDB·Oracle은 CREATE 같은 DDL이 그 앞까지를 커밋합니다). 파일에 BEGIN·COMMIT이 있으면 실행하지 않습니다.")
-                    : t("문장 단위로 나누어 현재 데이터베이스에서 순서대로 실행하고, INSERT는 연결 몇 개로 나눠 동시에 넣습니다(MySQL·PostgreSQL·SQL Server). 실패하면 그 문장에서 멈추고, 앞서 실행한 문장은 남습니다.")}
+                    : t("문장 단위로 나누어 현재 데이터베이스에서 순서대로 실행하고, INSERT는 연결 몇 개로 나눠 동시에 넣습니다(MySQL·MariaDB·PostgreSQL). 실패하면 그 문장에서 멈추고, 앞서 실행한 문장은 남습니다.")}
               </p>
             </section>
           )}

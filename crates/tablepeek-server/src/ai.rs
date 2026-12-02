@@ -2519,6 +2519,7 @@ mod tests {
                     pk: *column == "id",
                     default: None,
                     enum_values: None,
+                    identity: None,
                 })
                 .collect(),
         }

@@ -169,6 +169,7 @@ fn column_of(row: &mut oracledb::Row) -> ColumnSchema {
         pk: int(row, 11) == Some(1),
         default,
         enum_values: None,
+        identity: None,
     }
 }
 

@@ -7,7 +7,7 @@ import type { InsertMode } from "../importSql";
 import type { ColumnProfile } from "../importTypes";
 import type { SqlFunction } from "./sqlFunctions";
 import type { Lexing } from "../sqlSplit";
-import type { TableDetailForeignKey } from "../store";
+import type { TableDetailColumn, TableDetailForeignKey } from "../store";
 import type { ObjectKind } from "../templates";
 
 // A user (or login, or role) as the user manager lists it: its name and the
@@ -249,6 +249,11 @@ export interface SqlDialect {
   dumpBefore?: string;
   dumpAfter?: string;
   keysInCreate: boolean;
+  // Statements around a table's rows in a dump or SQL export, for columns
+  // that number rows by themselves (TableDetailColumn.identity): before,
+  // what lets the rows' own values in; after, the numbering moved on past
+  // them, so the next row the table numbers takes a new value.
+  identityLoad?(table: string, columns: TableDetailColumn[]): { before: string[]; after: string[] };
   // A restore keeps the session settings a dump changes: the query reading
   // them, and the statement putting a row of them back.
   sessionSnapshot?: string;

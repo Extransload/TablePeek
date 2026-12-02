@@ -342,6 +342,7 @@ async function sqlText(setup: ExportSetup, sections: Section[]): Promise<SqlText
     head += "\n";
   }
   const before: string[] = [];
+  const after: string[] = [];
   for (const section of sections) {
     let text = `-- ${oneLine(section.table)}\n`;
     if (section.structure !== null) {
@@ -349,9 +350,14 @@ async function sqlText(setup: ExportSetup, sections: Section[]): Promise<SqlText
         text += `${statement}\n`;
       }
     }
+    // The rows' own values into columns that number rows themselves.
+    const load = section.data && section.detail !== null ? dialect.identityLoad?.(section.table, section.detail.columns) : undefined;
+    for (const statement of load?.before ?? []) {
+      text += `${statement};\n`;
+    }
     before.push(text);
+    after.push(`${[...section.indexes, ...(load?.after ?? [])].map((statement) => `${statement};\n`).join("")}\n`);
   }
-  const after = sections.map((section) => `${section.indexes.map((statement) => `${statement};\n`).join("")}\n`);
   let tail = "";
   const keys = sections.flatMap((section) => section.foreignKeys);
   if (keys.length > 0) {

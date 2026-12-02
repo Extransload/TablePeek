@@ -79,6 +79,10 @@ export interface TableDetailColumn {
   default: string | null;
   // An enum's (or MySQL set's) labels, in order, when the driver knows them.
   enum_values?: string[];
+  // How the column numbers new rows by itself, where the engine says:
+  // PostgreSQL's "always", "by default" and "serial", SQL Server's
+  // "IDENTITY(seed,increment)".
+  identity?: string | null;
 }
 
 export interface TableDetailIndex {
