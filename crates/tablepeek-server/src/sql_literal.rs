@@ -122,13 +122,21 @@ fn binary_literal(out: &mut String, dialect: Dialect, hex: &str) {
 fn string_literal(out: &mut String, dialect: Dialect, text: &str) {
     match dialect {
         Dialect::Sqlite | Dialect::Postgres | Dialect::Cql => quote_literal(out, text),
-        // MySQL reads backslashes as escapes in a quoted string.
+        // MySQL reads backslashes as escapes in a quoted string. Line
+        // breaks, NUL and Ctrl-Z are written as escapes too, as mysqldump
+        // writes them: each row stays on its line, and a client that reads
+        // a file by lines (the mysql command drops a \r before a line's end)
+        // gets the value as it was.
         Dialect::MySql => {
             out.push('\'');
             for c in text.chars() {
                 match c {
                     '\\' => out.push_str("\\\\"),
                     '\'' => out.push_str("''"),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\0' => out.push_str("\\0"),
+                    '\u{1a}' => out.push_str("\\Z"),
                     c => out.push(c),
                 }
             }
@@ -508,6 +516,11 @@ mod tests {
         assert_eq!(text(Dialect::Sqlite, r"it's \n"), r"'it''s \n'");
         assert_eq!(text(Dialect::Postgres, "a''b"), "'a''''b'");
         assert_eq!(text(Dialect::MySql, r"it's \n"), r"'it''s \\n'");
+        // A line break in the value, as nginx writes its pages, kept whole.
+        assert_eq!(
+            text(Dialect::MySql, "<html>\r\n<head>\0\u{1a}"),
+            r"'<html>\r\n<head>\0\Z'"
+        );
         assert_eq!(text(Dialect::Mssql, "it's 한"), "N'it''s 한'");
         assert_eq!(text(Dialect::ClickHouse, r"it's \n"), r"'it\'s \\n'");
         assert_eq!(text(Dialect::Oracle, "it's"), "'it''s'");

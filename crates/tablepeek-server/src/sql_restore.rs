@@ -25,12 +25,13 @@
 //! others can't share (a transaction, LOCK TABLES, a temporary table,
 //! MySQL's /*!…*/ statements, a statement it doesn't know) has the rest of
 //! the file run in order on the page's connection, as everything did
-//! before. A failed INSERT stops the restore as a failed statement does,
-//! and cancels the INSERTs after it still running (a cancelled statement is
-//! undone as a whole); those after it that had already finished, three at
-//! most, stay. A Stop cancels every one running.
+//! before. Each INSERT there runs in a transaction of its connection's,
+//! committed in file order once all those before it are: a failure or a
+//! Stop commits nothing after the last statement that ran before it, rolls
+//! back the rest and cancels what still runs, so what a restore leaves is
+//! always the file up to that statement, as when it all ran in order.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -45,7 +46,7 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tablepeek_engine::driver::Driver;
+use tablepeek_engine::driver::{Driver, TxOp};
 use tablepeek_engine::sql_log::Dialect;
 use tablepeek_engine::{controls_transaction, EngineError, QueryData};
 use tablepeek_types::ApiError;
@@ -78,9 +79,9 @@ struct Restore {
     statements: AtomicU64,
     bytes: AtomicU64,
     stop: AtomicBool,
-    /// The connections running INSERTs beside the page's, for a Stop to
-    /// cancel their statements too.
-    inserters: Mutex<Vec<Arc<dyn Driver>>>,
+    /// The connection each INSERT running beside the page's is on, by its
+    /// number: a Stop cancels them, a failure the ones after it.
+    inserting: Mutex<HashMap<u64, Arc<dyn Driver>>>,
 }
 
 impl Restore {
@@ -260,17 +261,27 @@ struct Runner<'a> {
 enum Side {
     /// No INSERT yet to open them for.
     Untried,
-    On(Inserters),
+    On(Box<Inserters>),
     /// The file runs in order on the page's connection.
     Off,
 }
 
+/// Each INSERT runs in a transaction of its connection's, committed in file
+/// order: an INSERT is committed only once every one before it is, and none
+/// past a failure or a Stop. What a restore leaves is then always the file
+/// up to a statement, as when the statements run one after another.
 struct Inserters {
     idle: Vec<Inserter>,
     /// Each on a task of its own, so they run while the file is read on.
     busy: FuturesUnordered<JoinHandle<Inserted>>,
-    /// The connection each running INSERT is on, by its number.
-    running: HashMap<u64, Arc<dyn Driver>>,
+    /// The INSERTs started and not yet committed or rolled back, in file
+    /// order.
+    order: VecDeque<u64>,
+    /// Those done and waiting for the ones before them to commit, their
+    /// transactions open.
+    waiting: HashMap<u64, Inserted>,
+    /// The earliest failure; nothing from it on is committed.
+    failure: Option<Failure>,
 }
 
 struct Inserter {
@@ -279,7 +290,8 @@ struct Inserter {
     applied: usize,
 }
 
-/// An INSERT run beside: the connection back, and how it went.
+/// An INSERT run beside: the connection back, and how it went. Ok leaves
+/// its transaction open; a failure rolled it back.
 struct Inserted {
     inserter: Inserter,
     number: u64,
@@ -393,7 +405,7 @@ impl Runner<'_> {
     async fn side_ready(&mut self) -> bool {
         if matches!(self.side, Side::Untried) {
             self.side = match self.open_side().await {
-                Some(inserters) => Side::On(inserters),
+                Some(inserters) => Side::On(Box::new(inserters)),
                 None => Side::Off,
             };
         }
@@ -452,14 +464,13 @@ impl Runner<'_> {
                 let _ = tokio::time::timeout(CLOSE_LIMIT, driver.close()).await;
             }
         }
-        *lock(&self.restore.inserters) = idle
-            .iter()
-            .map(|inserter| inserter.driver.clone())
-            .collect();
+        lock(&self.restore.inserting).clear();
         (!idle.is_empty()).then(|| Inserters {
             idle,
             busy: FuturesUnordered::new(),
-            running: HashMap::new(),
+            order: VecDeque::new(),
+            waiting: HashMap::new(),
+            failure: None,
         })
     }
 
@@ -474,30 +485,27 @@ impl Runner<'_> {
         let Side::On(side) = &mut self.side else {
             return Ok(());
         };
-        // Those done by now, a failure among them stopping the restore
-        // before any more start.
-        let mut failure = None;
+        // Those done by now; a failure among them stops the restore before
+        // any more start.
         while let Some(Some(done)) = side.busy.next().now_or_never() {
-            earliest(&mut failure, finish(side, done, restore));
+            side.absorb(done, restore).await;
         }
-        while failure.is_none() && side.idle.is_empty() {
+        while side.failure.is_none() && side.idle.is_empty() {
             let Some(done) = side.busy.next().await else {
                 break;
             };
-            earliest(&mut failure, finish(side, done, restore));
+            side.absorb(done, restore).await;
         }
-        if let Some(failure) = failure {
-            return Err(match self.settle().await {
-                Err(later) if later.statement < failure.statement => later,
-                _ => failure,
-            });
+        if side.failure.is_some() {
+            return self.settle().await;
         }
         let Some(mut inserter) = side.idle.pop() else {
             return Ok(());
         };
         let catch_up = self.session[inserter.applied..].to_vec();
         inserter.applied = self.session.len();
-        side.running.insert(number, inserter.driver.clone());
+        side.order.push_back(number);
+        lock(&restore.inserting).insert(number, inserter.driver.clone());
         side.busy.push(tokio::spawn(async move {
             let driver = inserter.driver.clone();
             let outcome = async {
@@ -507,7 +515,12 @@ impl Runner<'_> {
                 for setting in &catch_up {
                     sql.query(setting, EXEC_MAX_ROWS).await?;
                 }
-                sql.query(&statement.text, EXEC_MAX_ROWS).await.map(drop)
+                sql.tx(TxOp::Begin).await?;
+                if let Err(err) = sql.query(&statement.text, EXEC_MAX_ROWS).await {
+                    let _ = sql.tx(TxOp::Rollback).await;
+                    return Err(err);
+                }
+                Ok(())
             }
             .await;
             Inserted {
@@ -521,25 +534,31 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// Waits for the INSERTs running beside; the earliest in the file that
-    /// failed, if any did.
+    /// Waits for the INSERTs running beside, commits those before the
+    /// earliest failure (all of them if none failed and no Stop came) and
+    /// rolls back the rest; that failure, if one came.
     async fn settle(&mut self) -> Result<(), Failure> {
         let restore = self.restore;
         let Side::On(side) = &mut self.side else {
             return Ok(());
         };
-        let mut failure = None;
         while let Some(done) = side.busy.next().await {
-            earliest(&mut failure, finish(side, done, restore));
+            side.absorb(done, restore).await;
         }
-        failure.map_or(Ok(()), Err)
+        for (_, left) in side.waiting.drain() {
+            if let Some(sql) = left.inserter.driver.sql() {
+                let _ = sql.tx(TxOp::Rollback).await;
+            }
+            side.idle.push(left.inserter);
+        }
+        side.order.clear();
+        side.failure.take().map_or(Ok(()), Err)
     }
 
     /// Closes the inserting connections; the rest of the file runs on the
     /// page's. Only once they are idle.
     async fn close_side(&mut self) {
         if let Side::On(side) = std::mem::replace(&mut self.side, Side::Off) {
-            lock(&self.restore.inserters).clear();
             futures_util::future::join_all(side.idle.into_iter().map(|inserter| async move {
                 let _ = tokio::time::timeout(CLOSE_LIMIT, inserter.driver.close()).await;
             }))
@@ -583,68 +602,126 @@ impl Runner<'_> {
     }
 }
 
-/// An INSERT run beside counted, its connection idle again; how it failed
-/// if it did. A failure cancels the INSERTs after it in the file that are
-/// still running.
-fn finish(
-    side: &mut Inserters,
-    done: Result<Inserted, JoinError>,
-    restore: &Restore,
-) -> Option<Failure> {
-    let done = match done {
-        Ok(done) => done,
-        Err(err) => {
-            cancel_after(side, 0);
-            return Some(Failure {
-                stage: Stage::Statement,
-                error: ApiError::new("internal", format!("INSERT를 실행하지 못했습니다: {err}")),
-                statement: None,
-                line: None,
-            });
+impl Inserters {
+    /// Takes in an INSERT that ended, and commits what can be.
+    async fn absorb(&mut self, done: Result<Inserted, JoinError>, restore: &Restore) {
+        let done = match done {
+            Ok(done) => done,
+            // Its task died with its connection: nothing more is committed.
+            Err(err) => {
+                self.fail(
+                    restore,
+                    Failure {
+                        stage: Stage::Statement,
+                        error: ApiError::new(
+                            "internal",
+                            format!("INSERT를 실행하지 못했습니다: {err}"),
+                        ),
+                        statement: None,
+                        line: None,
+                    },
+                );
+                return;
+            }
+        };
+        let Inserted {
+            inserter,
+            number,
+            line,
+            bytes,
+            outcome,
+        } = done;
+        lock(&restore.inserting).remove(&number);
+        match outcome {
+            Ok(()) => {
+                self.waiting.insert(
+                    number,
+                    Inserted {
+                        inserter,
+                        number,
+                        line,
+                        bytes,
+                        outcome: Ok(()),
+                    },
+                );
+            }
+            // Cancelled by the Stop: nothing more is committed anyway.
+            Err(_) if restore.stopped() => self.idle.push(inserter),
+            Err(err) => {
+                self.idle.push(inserter);
+                self.fail(
+                    restore,
+                    Failure {
+                        stage: Stage::Statement,
+                        error: engine_error(err).1 .0,
+                        statement: Some(number),
+                        line: Some(line),
+                    },
+                );
+            }
         }
-    };
-    side.running.remove(&done.number);
-    side.idle.push(done.inserter);
-    match done.outcome {
-        Ok(()) => {
-            restore.statements.fetch_add(1, Ordering::SeqCst);
-            restore.bytes.fetch_max(done.bytes, Ordering::SeqCst);
-            None
-        }
-        // Cancelled by the Stop.
-        Err(_) if restore.stopped() => None,
-        Err(err) => {
-            cancel_after(side, done.number);
-            Some(Failure {
-                stage: Stage::Statement,
-                error: engine_error(err).1 .0,
-                statement: Some(done.number),
-                line: Some(done.line),
-            })
+        self.commit_ready(restore).await;
+    }
+
+    /// Commits, in file order, the INSERTs done whose every predecessor is
+    /// committed, up to the earliest failure or a Stop.
+    async fn commit_ready(&mut self, restore: &Restore) {
+        while let Some(&next) = self.order.front() {
+            if restore.stopped() || self.blocks(next) {
+                return;
+            }
+            let Some(done) = self.waiting.remove(&next) else {
+                return;
+            };
+            self.order.pop_front();
+            let committed = match done.inserter.driver.sql() {
+                Some(sql) => sql.tx(TxOp::Commit).await,
+                None => Ok(()),
+            };
+            self.idle.push(done.inserter);
+            match committed {
+                Ok(()) => {
+                    restore.statements.fetch_add(1, Ordering::SeqCst);
+                    restore.bytes.fetch_max(done.bytes, Ordering::SeqCst);
+                }
+                Err(err) => self.fail(
+                    restore,
+                    Failure {
+                        stage: Stage::Statement,
+                        error: engine_error(err).1 .0,
+                        statement: Some(next),
+                        line: None,
+                    },
+                ),
+            }
         }
     }
-}
 
-/// Cancels the running INSERTs that come after statement `number`.
-fn cancel_after(side: &Inserters, number: u64) {
-    for (_, driver) in side
-        .running
-        .iter()
-        .filter(|(running, _)| **running > number)
-    {
-        let _ = driver.cancel();
-    }
-}
-
-/// Keeps in `first` whichever failure comes earlier in the file.
-fn earliest(first: &mut Option<Failure>, next: Option<Failure>) {
-    if let Some(next) = next {
-        if first
+    /// Whether the failure so far keeps statement `number` from committing.
+    fn blocks(&self, number: u64) -> bool {
+        self.failure
             .as_ref()
-            .is_none_or(|first| next.statement < first.statement)
+            .is_some_and(|failure| failure.statement.is_none_or(|failed| number >= failed))
+    }
+
+    /// Keeps the earliest failure, and cancels the INSERTs running after it:
+    /// they would only be rolled back.
+    fn fail(&mut self, restore: &Restore, failure: Failure) {
+        if self
+            .failure
+            .as_ref()
+            .is_some_and(|first| first.statement <= failure.statement)
         {
-            *first = Some(next);
+            return;
         }
+        let from = failure.statement.unwrap_or(0);
+        for (_, driver) in lock(&restore.inserting)
+            .iter()
+            .filter(|(running, _)| **running > from)
+        {
+            let _ = driver.cancel();
+        }
+        self.failure = Some(failure);
     }
 }
 
@@ -815,7 +892,7 @@ async fn stop(
     restore.stop.store(true, Ordering::SeqCst);
     if restore.running.load(Ordering::SeqCst) {
         slot.cancel_job();
-        for driver in lock(&restore.inserters).iter() {
+        for driver in lock(&restore.inserting).values() {
             let _ = driver.cancel();
         }
     }

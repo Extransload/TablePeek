@@ -27,9 +27,14 @@ function settingValue(value: unknown): string {
 }
 
 // Text as MySQL reads it: a backslash is an escape (unless the server runs
-// with NO_BACKSLASH_ESCAPES), so it is doubled.
+// with NO_BACKSLASH_ESCAPES), so it is doubled. Line breaks, NUL and Ctrl-Z
+// are written as escapes too, as mysqldump writes them: a row stays on its
+// line, and the mysql command (which drops a \r before a line's end) reads
+// the value as it was.
+const ESCAPES: Record<string, string> = { "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\0": "\\0", "\x1a": "\\Z" };
+
 function stringLiteral(value: string): string {
-  return quoteLiteral(value.replace(/\\/g, "\\\\"));
+  return quoteLiteral(value.replace(/[\\\n\r\0\x1a]/g, (c) => ESCAPES[c]));
 }
 
 function changePrimaryKey(table: string, orig: StructureDraft, next: StructureDraft): string[] {

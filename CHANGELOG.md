@@ -4,6 +4,11 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Fixed
+
+- **A failed or stopped restore leaves exactly the file up to where it stopped.** The `INSERT`s a restore runs side by side each run in a transaction of their own, committed in file order once every statement before them is; a failure or a stop commits nothing after it and rolls back the rest, as running the statements one after another (or the `mysql` command) would. Before, up to three `INSERT`s after a failed one could stay.
+- **MySQL dumps keep line breaks in text exactly, whatever restores them.** A value with a Windows line break (`\r\n`, as in a stored nginx error page) was written into the `INSERT` as is, and the `mysql` command drops a `\r` before a line's end, so it restored three rows of a production dump one character per line shorter. Line breaks, NUL and Ctrl-Z in text are now written as `\n`, `\r`, `\0` and `\Z`, as mysqldump writes them. TablePeek's own restore kept them before too.
+
 ## [0.19.4] - 2026-12-02
 
 An export or a backup stops whole instead of leaving out a table it can't read, and a failed or stopped restore cancels the rows still going in.
