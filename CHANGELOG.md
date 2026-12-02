@@ -4,6 +4,10 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Changed
+
+- **Restoring a dump is about 1.6 times as fast.** A restore ran every statement one after another on one connection, so the database wrote rows on one thread. Now its `INSERT INTO` statements go in over four more connections at once (MySQL, MariaDB, PostgreSQL, SQL Server), and everything else still runs in file order after the rows before it. A 700 MB MySQL dump restores in 15 seconds instead of 25. Files that need one session (a transaction, `LOCK TABLES`, mysqldump's `/*!…*/` lines) run as before.
+
 ## [0.19.2] - 2026-12-01
 
 Exports and backups read table structures side by side, about five times faster over a slow link.

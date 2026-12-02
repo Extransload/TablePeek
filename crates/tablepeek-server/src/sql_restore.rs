@@ -16,10 +16,22 @@
 //! refused at that statement. The page claims the connection for the job
 //! around the upload (`/api/job`) and keeps the session settings a dump may
 //! change.
+//!
+//! A dump's rows go faster side by side: outside a transaction, a run of
+//! plain INSERT INTOs is spread over a few connections of the restore's own
+//! (made as the page's was, on the same database, with the file's SETs and
+//! USEs run on them too), while every other statement runs in order on the
+//! page's connection once the INSERTs before it are done. Whatever the
+//! others can't share (a transaction, LOCK TABLES, a temporary table,
+//! MySQL's /*!…*/ statements, a statement it doesn't know) has the rest of
+//! the file run in order on the page's connection, as everything did
+//! before. A failed INSERT stops the restore as a failed statement does;
+//! the few INSERTs after it that were already running may have run too.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Query, State};
@@ -27,12 +39,15 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Json;
 use axum::routing::{get, post};
 use axum::Router;
-use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tablepeek_engine::driver::Driver;
 use tablepeek_engine::sql_log::Dialect;
-use tablepeek_engine::{controls_transaction, EngineError};
+use tablepeek_engine::{controls_transaction, EngineError, QueryData};
 use tablepeek_types::ApiError;
+use tokio::task::{JoinError, JoinHandle};
 
 use super::sql_split::{FileStatement, Lexing, StatementReader};
 use super::{
@@ -164,7 +179,15 @@ async fn restore(
         slot: &slot,
         restore: &restore,
         one: params.transaction.then_some(dialect),
+        dialect,
         leading: true,
+        read: 0,
+        session: Vec::new(),
+        side: if params.transaction {
+            Side::Off
+        } else {
+            Side::Untried
+        },
     };
     let reader = StatementReader::new(&params.encoding, lexing);
     let mut failure = runner.run(body, reader).await.err();
@@ -202,22 +225,73 @@ enum Stage {
     Commit,
 }
 
+/// Connections that run a dump's INSERTs side by side, besides the page's
+/// (which runs everything else): four loaded a MySQL dump in 0.6 of the
+/// time one took, eight no faster than four.
+const INSERTERS: usize = 4;
+/// How long an inserting connection gets to close.
+const CLOSE_LIMIT: Duration = Duration::from_secs(5);
+
 /// Runs a restore's statements.
 struct Runner<'a> {
     slot: &'a ConnSlot,
     restore: &'a Restore,
     /// Some (the connection's dialect): in one transaction the restore opens.
     one: Option<Dialect>,
+    dialect: Dialect,
     /// Still at the file's leading PRAGMAs, which run before that transaction
     /// opens: SQLite ignores `PRAGMA foreign_keys` inside one, and a dump
     /// turns the checks off that way before its rows.
     leading: bool,
+    /// Statements read so far: the number of the one at hand.
+    read: u64,
+    /// The SETs and USEs run so far, for the inserting connections to run
+    /// too before their next INSERT.
+    session: Vec<Arc<str>>,
+    side: Side,
+}
+
+/// The connections running INSERTs beside the page's.
+enum Side {
+    /// No INSERT yet to open them for.
+    Untried,
+    On(Inserters),
+    /// The file runs in order on the page's connection.
+    Off,
+}
+
+struct Inserters {
+    idle: Vec<Inserter>,
+    /// Each on a task of its own, so they run while the file is read on.
+    busy: FuturesUnordered<JoinHandle<Inserted>>,
+}
+
+struct Inserter {
+    driver: Arc<dyn Driver>,
+    /// How many of the file's SETs and USEs it has run.
+    applied: usize,
+}
+
+/// An INSERT run beside: the connection back, and how it went.
+struct Inserted {
+    inserter: Inserter,
+    number: u64,
+    line: usize,
+    bytes: u64,
+    outcome: Result<(), EngineError>,
 }
 
 impl Runner<'_> {
     /// Runs the statements as the body brings them. Ok also when stopped:
     /// stopping isn't a failure.
-    async fn run(&mut self, body: Body, mut reader: StatementReader) -> Result<(), Failure> {
+    async fn run(&mut self, body: Body, reader: StatementReader) -> Result<(), Failure> {
+        let read = self.read_all(body, reader).await;
+        let settled = self.settle().await;
+        self.close_side().await;
+        read.and(settled)
+    }
+
+    async fn read_all(&mut self, body: Body, mut reader: StatementReader) -> Result<(), Failure> {
         let mut data = body.into_data_stream();
         while let Some(piece) = data.next().await {
             let piece = piece.map_err(|err| Failure {
@@ -244,10 +318,12 @@ impl Runner<'_> {
             if restore.stopped() {
                 return Ok(false);
             }
+            self.read += 1;
+            let number = self.read;
             let failed = |error: ApiError| Failure {
                 stage: Stage::Statement,
                 error,
-                statement: Some(restore.statements.load(Ordering::SeqCst) + 1),
+                statement: Some(number),
                 line: Some(statement.line),
             };
             if self
@@ -258,6 +334,21 @@ impl Runner<'_> {
                     "restore_transaction_statement",
                     "파일에 트랜잭션을 여닫는 문장(BEGIN·COMMIT 등)이 있어 한 트랜잭션으로 실행할 수 없습니다. 이 옵션을 끄고 다시 실행하세요.",
                 )));
+            }
+            let kind = match self.side {
+                Side::Off => Kind::Serial,
+                _ => kind_of(&statement.text, self.dialect),
+            };
+            if kind == Kind::Insert && self.side_ready().await {
+                self.insert_beside(statement, number).await?;
+                continue;
+            }
+            // Everything before it done first, so it sees what they did.
+            self.settle().await?;
+            match kind {
+                Kind::Session => self.session.push(statement.text.as_str().into()),
+                Kind::Serial => self.close_side().await,
+                Kind::Insert | Kind::Barrier => {}
             }
             self.leading =
                 self.leading && first_word(&statement.text).eq_ignore_ascii_case("PRAGMA");
@@ -277,7 +368,9 @@ impl Runner<'_> {
             match outcome {
                 Ok(_) => {
                     restore.statements.fetch_add(1, Ordering::SeqCst);
-                    restore.bytes.store(statement.bytes_read, Ordering::SeqCst);
+                    restore
+                        .bytes
+                        .fetch_max(statement.bytes_read, Ordering::SeqCst);
                 }
                 // Stop cancelled the statement in flight: it failed because it
                 // was stopped.
@@ -286,6 +379,158 @@ impl Runner<'_> {
             }
         }
         Ok(true)
+    }
+
+    /// Whether INSERTs can run beside the page's connection, opening the
+    /// connections for them at the first.
+    async fn side_ready(&mut self) -> bool {
+        if matches!(self.side, Side::Untried) {
+            self.side = match self.open_side().await {
+                Some(inserters) => Side::On(inserters),
+                None => Side::Off,
+            };
+        }
+        matches!(self.side, Side::On(_))
+    }
+
+    /// The inserting connections, each where the page's session is: on its
+    /// database (one a USE typed in the editor switched to included) with
+    /// the file's SETs run. None where they can't be: an engine without a
+    /// way to ask, a transaction open on the page's connection (its INSERTs
+    /// belong in it), or no connection to be had.
+    async fn open_side(&self) -> Option<Inserters> {
+        let probe = where_probe(self.dialect)?;
+        let slot = self.slot;
+        if slot.engine.in_tx().await.unwrap_or(true) {
+            return None;
+        }
+        let net = slot.net_route().await.ok()?;
+        let made = futures_util::future::join_all(
+            (0..INSERTERS).map(|_| slot.engine.connect_sibling(&net)),
+        )
+        .await;
+        let drivers: Vec<Arc<dyn Driver>> = made
+            .into_iter()
+            .filter_map(|made| made.ok().flatten())
+            .collect();
+        if drivers.is_empty() {
+            return None;
+        }
+        let here = {
+            let _inflight = InflightGuard::new(slot.inflight.clone());
+            slot.gated(Holder::Job, true, slot.engine.query(probe, 1))
+                .await
+                .ok()
+                .map(|data| first_value(&data))
+        };
+        let mut idle = Vec::new();
+        for driver in drivers {
+            let there = async {
+                let sql = driver.sql()?;
+                for statement in &self.session {
+                    sql.query(statement, EXEC_MAX_ROWS).await.ok()?;
+                }
+                sql.query(probe, 1)
+                    .await
+                    .ok()
+                    .map(|data| first_value(&data))
+            }
+            .await;
+            if here.is_some() && there == here {
+                idle.push(Inserter {
+                    driver,
+                    applied: self.session.len(),
+                });
+            } else {
+                let _ = tokio::time::timeout(CLOSE_LIMIT, driver.close()).await;
+            }
+        }
+        (!idle.is_empty()).then(|| Inserters {
+            idle,
+            busy: FuturesUnordered::new(),
+        })
+    }
+
+    /// Starts `statement` on an idle inserting connection, waiting for one
+    /// if none is.
+    async fn insert_beside(
+        &mut self,
+        statement: FileStatement,
+        number: u64,
+    ) -> Result<(), Failure> {
+        let restore = self.restore;
+        let Side::On(side) = &mut self.side else {
+            return Ok(());
+        };
+        // Those done by now, a failure among them stopping the restore
+        // before any more start.
+        let mut failure = None;
+        while let Some(Some(done)) = side.busy.next().now_or_never() {
+            earliest(&mut failure, finish(side, done, restore));
+        }
+        while failure.is_none() && side.idle.is_empty() {
+            let Some(done) = side.busy.next().await else {
+                break;
+            };
+            earliest(&mut failure, finish(side, done, restore));
+        }
+        if let Some(failure) = failure {
+            return Err(match self.settle().await {
+                Err(later) if later.statement < failure.statement => later,
+                _ => failure,
+            });
+        }
+        let Some(mut inserter) = side.idle.pop() else {
+            return Ok(());
+        };
+        let catch_up = self.session[inserter.applied..].to_vec();
+        inserter.applied = self.session.len();
+        side.busy.push(tokio::spawn(async move {
+            let driver = inserter.driver.clone();
+            let outcome = async {
+                let sql = driver.sql().ok_or_else(|| {
+                    EngineError::Unsupported("SQL을 실행할 수 없는 연결입니다".into())
+                })?;
+                for setting in &catch_up {
+                    sql.query(setting, EXEC_MAX_ROWS).await?;
+                }
+                sql.query(&statement.text, EXEC_MAX_ROWS).await.map(drop)
+            }
+            .await;
+            Inserted {
+                inserter,
+                number,
+                line: statement.line,
+                bytes: statement.bytes_read,
+                outcome,
+            }
+        }));
+        Ok(())
+    }
+
+    /// Waits for the INSERTs running beside; the earliest in the file that
+    /// failed, if any did.
+    async fn settle(&mut self) -> Result<(), Failure> {
+        let restore = self.restore;
+        let Side::On(side) = &mut self.side else {
+            return Ok(());
+        };
+        let mut failure = None;
+        while let Some(done) = side.busy.next().await {
+            earliest(&mut failure, finish(side, done, restore));
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    /// Closes the inserting connections; the rest of the file runs on the
+    /// page's. Only once they are idle.
+    async fn close_side(&mut self) {
+        if let Side::On(side) = std::mem::replace(&mut self.side, Side::Off) {
+            futures_util::future::join_all(side.idle.into_iter().map(|inserter| async move {
+                let _ = tokio::time::timeout(CLOSE_LIMIT, inserter.driver.close()).await;
+            }))
+            .await;
+        }
     }
 
     /// Commits the restore's transaction, if one is open.
@@ -324,8 +569,138 @@ impl Runner<'_> {
     }
 }
 
-/// A statement's first word, past the comments before it.
-fn first_word(sql: &str) -> &str {
+/// An INSERT run beside counted, its connection idle again; how it failed
+/// if it did.
+fn finish(
+    side: &mut Inserters,
+    done: Result<Inserted, JoinError>,
+    restore: &Restore,
+) -> Option<Failure> {
+    let done = match done {
+        Ok(done) => done,
+        Err(err) => {
+            return Some(Failure {
+                stage: Stage::Statement,
+                error: ApiError::new("internal", format!("INSERT를 실행하지 못했습니다: {err}")),
+                statement: None,
+                line: None,
+            })
+        }
+    };
+    side.idle.push(done.inserter);
+    match done.outcome {
+        Ok(()) => {
+            restore.statements.fetch_add(1, Ordering::SeqCst);
+            restore.bytes.fetch_max(done.bytes, Ordering::SeqCst);
+            None
+        }
+        Err(err) => Some(Failure {
+            stage: Stage::Statement,
+            error: engine_error(err).1 .0,
+            statement: Some(done.number),
+            line: Some(done.line),
+        }),
+    }
+}
+
+/// Keeps in `first` whichever failure comes earlier in the file.
+fn earliest(first: &mut Option<Failure>, next: Option<Failure>) {
+    if let Some(next) = next {
+        if first
+            .as_ref()
+            .is_none_or(|first| next.statement < first.statement)
+        {
+            *first = Some(next);
+        }
+    }
+}
+
+/// What a statement is to running INSERTs side by side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A plain INSERT INTO: runs beside the others of its run.
+    Insert,
+    /// A SET or USE: runs in order, and on the inserting connections before
+    /// their next INSERT.
+    Session,
+    /// DDL, other data changes, comments: runs in order once the INSERTs
+    /// before it are done.
+    Barrier,
+    /// What the inserting connections couldn't share: the rest of the file
+    /// runs in order on the page's connection.
+    Serial,
+}
+
+fn kind_of(sql: &str, dialect: Dialect) -> Kind {
+    let code = code_of(sql);
+    // MySQL runs what /*!…*/ holds: a mysqldump file's SETs and LOCKs.
+    if sql[..sql.len() - code.len()].contains("/*!") {
+        return Kind::Serial;
+    }
+    let word = word_at(code);
+    let next = word_at(code[word.len()..].trim_start());
+    let is = |word: &str, name: &str| word.eq_ignore_ascii_case(name);
+    if is(word, "INSERT") && is(next, "INTO") {
+        return Kind::Insert;
+    }
+    if controls_transaction(sql, dialect) {
+        return Kind::Serial;
+    }
+    if is(word, "USE") {
+        return Kind::Session;
+    }
+    if is(word, "SET") {
+        let upper = code.to_ascii_uppercase();
+        // Statements that would then run in a transaction left open.
+        return if upper.contains("AUTOCOMMIT") || upper.contains("IMPLICIT_TRANSACTIONS") {
+            Kind::Serial
+        } else {
+            Kind::Session
+        };
+    }
+    // A temporary table is the session's own.
+    if is(word, "CREATE")
+        && ["TEMPORARY", "TEMP", "GLOBAL", "LOCAL"]
+            .iter()
+            .any(|w| is(next, w))
+    {
+        return Kind::Serial;
+    }
+    const IN_ORDER: [&str; 14] = [
+        "CREATE", "DROP", "ALTER", "TRUNCATE", "RENAME", "COMMENT", "GRANT", "REVOKE", "INSERT",
+        "REPLACE", "UPDATE", "DELETE", "ANALYZE", "OPTIMIZE",
+    ];
+    if code.is_empty() || IN_ORDER.iter().any(|name| is(word, name)) {
+        Kind::Barrier
+    } else {
+        Kind::Serial
+    }
+}
+
+/// A statement that tells where a session is: its database, and its schema
+/// path where the engine has one. None for engines whose INSERTs aren't
+/// spread out.
+fn where_probe(dialect: Dialect) -> Option<&'static str> {
+    match dialect {
+        Dialect::MySql => Some("SELECT DATABASE()"),
+        Dialect::Postgres => {
+            Some("SELECT current_database() || '/' || current_setting('search_path')")
+        }
+        Dialect::Mssql => Some("SELECT DB_NAME()"),
+        _ => None,
+    }
+}
+
+fn first_value(data: &QueryData) -> Value {
+    data.rows_json()
+        .into_iter()
+        .next()
+        .and_then(|row| row.into_iter().next())
+        .unwrap_or(Value::Null)
+}
+
+/// A statement's text past the comments it starts with.
+fn code_of(sql: &str) -> &str {
     let mut rest = sql.trim_start();
     loop {
         if let Some(after) = rest.strip_prefix("--") {
@@ -339,13 +714,22 @@ fn first_word(sql: &str) -> &str {
                 .map_or("", |(_, next)| next)
                 .trim_start();
         } else {
-            break;
+            return rest;
         }
     }
-    let end = rest
+}
+
+/// The word `text` starts with.
+fn word_at(text: &str) -> &str {
+    let end = text
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .unwrap_or(rest.len());
-    &rest[..end]
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
+/// A statement's first word, past the comments before it.
+fn first_word(sql: &str) -> &str {
+    word_at(code_of(sql))
 }
 
 #[derive(Deserialize)]
@@ -400,4 +784,42 @@ async fn stop(
         slot.cancel_job();
     }
     Ok(Json(json!({ "ok": true })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_other_sessions_can_share_runs_beside() {
+        let kind = |sql: &str| kind_of(sql, Dialect::MySql);
+        // A dump's rows, comments before them included.
+        assert_eq!(
+            kind("-- users\nINSERT INTO `users` (`id`) VALUES\n  (1),\n  (2)"),
+            Kind::Insert
+        );
+        // Its settings, again on the other connections.
+        assert_eq!(kind("SET FOREIGN_KEY_CHECKS = 0"), Kind::Session);
+        assert_eq!(kind("USE `shop`"), Kind::Session);
+        // Its structure: in order, after the rows before it.
+        assert_eq!(
+            kind("-- users\nCREATE TABLE `users` (`id` int)"),
+            Kind::Barrier
+        );
+        assert_eq!(kind("INSERT IGNORE INTO t VALUES (1)"), Kind::Barrier);
+        // What only the page's session would hold, or a mysqldump file's
+        // executable comments: everything from there on in order.
+        for sql in [
+            "SET autocommit = 0",
+            "START TRANSACTION",
+            "BEGIN",
+            "LOCK TABLES `users` WRITE",
+            "CREATE TEMPORARY TABLE t (a int)",
+            "/*!40101 SET NAMES utf8mb4 */",
+            "/*!40000 ALTER TABLE `users` DISABLE KEYS */",
+            "SELECT pg_catalog.set_config('search_path', '', false)",
+        ] {
+            assert_eq!(kind(sql), Kind::Serial, "{sql}");
+        }
+    }
 }

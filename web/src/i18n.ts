@@ -1630,7 +1630,8 @@ const EN: Record<string, string> = {
   "{count}개 문장을 실행한 뒤 중지했습니다. 실행한 문장은 되돌리지 않습니다.": "Stopped after {count} statements. The statements that ran are not undone.",
   "{error} (문장 {index}, {line}번째 줄에서 중단)": "{error} (stopped at statement {index}, line {line})",
   "{count}개 문장 실행 · {done} / {total} 읽음": "Ran {count} statements · read {done} / {total}",
-  "문장 단위로 나누어 현재 데이터베이스에서 순서대로 실행합니다. 실패하면 그 문장에서 멈추고, 앞서 실행한 문장은 남습니다.": "Splits the file into statements and runs them in order on the current database. It stops at a failing statement; the ones before it stay.",
+  "문장 단위로 나누어 현재 데이터베이스에서 순서대로 실행하고, INSERT는 연결 몇 개로 나눠 동시에 넣습니다(MySQL·PostgreSQL·SQL Server). 실패하면 그 문장에서 멈추고, 앞서 실행한 문장은 남습니다.":
+    "Splits the file into statements and runs them in order on the current database, with INSERTs going in over a few connections at once (MySQL, PostgreSQL, SQL Server). It stops at a failing statement; the ones before it stay.",
   "한 트랜잭션으로 실행": "Run in one transaction",
   "문장마다 커밋하지 않고 끝에 한 번 커밋해 빠릅니다. 실패하거나 중지하면 모두 되돌립니다(MySQL·MariaDB·Oracle은 CREATE 같은 DDL이 그 앞까지를 커밋합니다). 파일에 BEGIN·COMMIT이 있으면 실행하지 않습니다.":
     "Commits once at the end instead of after every statement, which is faster. A failure or a stop rolls it all back (on MySQL, MariaDB and Oracle, DDL such as CREATE commits what ran before it). A file with its own BEGIN or COMMIT isn't run.",
