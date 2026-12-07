@@ -68,7 +68,7 @@ brew install --cask extransload/tap/tablepeek
 - **Motion that helps.** Trees and sections open and close smoothly, and Reduce motion turns it all off.
 
 **AI, on your terms**
-- **Write SQL with AI.** Opt-in and off by default. Press `⌘E`, describe a query, and the SQL for the connection's schema is written into the editor for you to accept or reject, or suggested as you type. Use your ChatGPT subscription, the Codex CLI on your machine, or a Gemini API key. Rows are never sent, and nothing runs until you do.
+- **Write SQL with AI.** Opt-in and off by default. Press `⌘E`, describe a query, and the SQL for the connection's schema is written into the editor for you to accept or reject, or suggested as you type. Use your ChatGPT subscription, the Codex CLI on your machine, or a Claude or Gemini API key. Rows are never sent, and nothing runs until you do.
 - **MCP for AI clients.** `tablepeek mcp` lets an AI client such as Claude Desktop list connections, read the schema and run read-only queries against a running TablePeek.
 
 **Secure by default.** The server listens on loopback only, behind a per-run token; passwords live in the OS keychain; TLS, client certificates, and SSH or HTTP tunnels for every engine that takes them.

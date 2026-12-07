@@ -53,10 +53,11 @@ const USAGE_PROVIDERS = ["codex", "gemini", "chatgpt"] as const;
 
 const GEMINI_KEY_URL = "https://aistudio.google.com/apikey";
 const GEMINI_TERMS_URL = "https://ai.google.dev/gemini-api/terms";
+const ANTHROPIC_KEY_URL = "https://platform.claude.com/settings/workspaces/default/keys";
 
 // AI: SQL written from a request with one model, picked across the
 // connections ready below, and optional suggestions as the user types with a
-// ChatGPT or Gemini model. The connections are grouped by model family, each
+// ChatGPT, Claude or Gemini model. The connections are grouped by model family, each
 // way in (a sign-in, a CLI, an API key) connected on its own. The settings
 // live on the server (keys in the OS keychain); nothing here is kept in the
 // page's saved state.
@@ -99,7 +100,7 @@ export function AiSettings() {
   }
 
   const ready = status !== null;
-  // Suggestions need ChatGPT or a Gemini key: turning them on waits for one.
+  // Suggestions need ChatGPT or a Claude or Gemini key: turning them on waits for one.
   const completeBlocked = status !== null && !aiCompleteReady(status);
   const soonPick = aiSoonPickText(status);
 
@@ -129,7 +130,7 @@ export function AiSettings() {
         <SettingRow
           label="모델"
           hint={soonPick ?? t("연결한 제공자의 모델 중 하나를 고릅니다.")}
-          keywords={`${PROVIDER_KEYWORDS} model chatgpt codex cli gemini`}
+          keywords={`${PROVIDER_KEYWORDS} model chatgpt codex cli claude anthropic gemini`}
           wide
         >
           <AiModelPicker status={status} where="settings" />
@@ -139,13 +140,13 @@ export function AiSettings() {
           hint={
             completeBlocked
               ? t(
-                  "ChatGPT 로그인이나 Gemini API 키가 필요합니다. Codex CLI로는 쓸 수 없습니다 (답마다 몇 초 걸림).",
+                  "ChatGPT 로그인이나 Claude·Gemini API 키가 필요합니다. Codex CLI로는 쓸 수 없습니다 (답마다 몇 초 걸림).",
                 )
               : t(
                   "입력을 멈출 때마다 이어질 SQL을 회색 글자로 보여 주고 Tab으로 넣습니다. 멈출 때마다 스키마와 커서 앞뒤의 SQL을 제공자에게 보내 요청이 하나씩 들어가므로 사용량과 비용이 늘어납니다.",
                 )
           }
-          keywords={`${KEYWORDS} autocomplete suggest suggestion copilot ghost inline completion chatgpt gemini 자동 완성`}
+          keywords={`${KEYWORDS} autocomplete suggest suggestion copilot ghost inline completion chatgpt claude gemini 자동 완성`}
           changed={status?.autocomplete === true}
           onReset={() => void save({ autocomplete: false })}
         >
@@ -160,9 +161,9 @@ export function AiSettings() {
           label="자동 완성 모델"
           hint={
             aiSoonPickText(status, "complete") ??
-            t("제안에 쓸 ChatGPT나 Gemini 모델입니다. 빠른 모델(GPT mini, Gemini Flash-Lite 급)을 권합니다.")
+            t("제안에 쓸 ChatGPT, Claude, Gemini 모델입니다. 빠른 모델(GPT mini, Claude Haiku, Gemini Flash-Lite 급)을 권합니다.")
           }
-          keywords={`${PROVIDER_KEYWORDS} autocomplete suggest model fast chatgpt gemini 자동 완성`}
+          keywords={`${PROVIDER_KEYWORDS} autocomplete suggest model fast chatgpt claude gemini 자동 완성`}
           changed={status?.complete_model != null}
           onReset={() => void save({ complete_model: null })}
           wide
@@ -337,7 +338,7 @@ function SoonRow({ method, family }: { method: AiMethod; family: string }) {
 }
 
 // An API key: saved in the OS keychain and never shown again; replaced or
-// deleted. Gemini's row adds where to get one and what its free tier means.
+// deleted. Claude's and Gemini's rows add where to get one and what it costs.
 function KeyProviderRow({ method, provider, status }: { method: AiMethod; provider: AiKeyProvider; status: AiStatus }) {
   const saved = status.providers[provider]?.has_key === true;
   const [key, setKey] = useState("");
@@ -369,7 +370,7 @@ function KeyProviderRow({ method, provider, status }: { method: AiMethod; provid
   return (
     <SettingRow
       label={method.method}
-      keywords={`${PROVIDER_KEYWORDS} ${method.short} api key secret keychain google ai studio free tier`}
+      keywords={`${PROVIDER_KEYWORDS} ${method.short} api key secret keychain claude console google ai studio free tier`}
       status={<ConnectionStatus tone={saved ? "ok" : "off"} text={saved ? t("키 저장됨") : t("키 없음")} />}
       action={
         saved && !replacing ? (
@@ -436,11 +437,24 @@ function KeyProviderRow({ method, provider, status }: { method: AiMethod; provid
           </button>
         </span>
       ) : null}
+      {editing && provider === "anthropic" ? (
+        <span className="ai-key-links">
+          <button type="button" className="link-button" onClick={() => window.open(ANTHROPIC_KEY_URL, "_blank", "noopener")}>
+            {t("API 키 받기")}
+            <ExternalIcon size={10} />
+          </button>
+        </span>
+      ) : null}
       {saved && list?.error != null ? <span className="ai-conn-note warn">{aiModelsProblem(list.error)}</span> : null}
       <Capabilities wait={null} suggests />
       {provider === "gemini" ? (
         <span className="ai-conn-note">
           {t("키는 OS 키체인에 저장되고 다시 보이지 않습니다. 무료 등급은 하루 한도가 있고 요청이 Google의 모델 개선에 쓰일 수 있습니다.")}
+        </span>
+      ) : null}
+      {provider === "anthropic" ? (
+        <span className="ai-conn-note">
+          {t("키는 OS 키체인에 저장되고 다시 보이지 않습니다. 요청마다 Anthropic API 사용료가 듭니다.")}
         </span>
       ) : null}
     </SettingRow>

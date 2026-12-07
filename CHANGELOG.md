@@ -4,6 +4,10 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- **Claude through an Anthropic API key.** Settings › AI › Claude · Anthropic takes an API key (kept in the OS keychain, never shown again; **Get an API key** opens the Claude Console). Its models are listed from your account, and any of them can write SQL or, a fast one such as Claude Haiku, suggest as you type. Requests go from the TablePeek server straight to Anthropic and are billed to your API account.
+
 ## [0.19.6] - 2026-12-02
 
 PostgreSQL and SQL Server backups restore into a new database with their numbering, and a restore can no longer hang on its own INSERTs.

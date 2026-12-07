@@ -135,10 +135,13 @@ impl Provider {
         }
     }
 
-    /// Offered now; the API-key and local-server providers are listed as
-    /// coming soon.
+    /// Offered now; the other API-key and the local-server providers are
+    /// listed as coming soon.
     fn available(self) -> bool {
-        matches!(self, Self::Chatgpt | Self::Codex | Self::Gemini)
+        matches!(
+            self,
+            Self::Chatgpt | Self::Codex | Self::Anthropic | Self::Gemini
+        )
     }
 
     /// Quick enough for suggestions as you type: an API, not a program
@@ -183,7 +186,7 @@ fn unavailable(provider: Provider) -> (StatusCode, Json<ApiError>) {
     bad_request(
         "provider_unavailable",
         format!(
-            "{}는 곧 지원합니다. 설정 › AI에서 ChatGPT, Codex CLI, Gemini 중 하나를 고르세요",
+            "{}는 곧 지원합니다. 설정 › AI에서 ChatGPT, Codex CLI, Claude, Gemini 중 하나를 고르세요",
             provider.id()
         ),
     )
@@ -716,7 +719,7 @@ async fn usage_of(
 fn complete_unsupported() -> (StatusCode, Json<ApiError>) {
     bad_request(
         "ai_complete_unsupported",
-        "CLI는 응답에 몇 초 걸려 입력 중 제안에 쓸 수 없습니다. 제안 모델은 ChatGPT나 Gemini에서 고르세요",
+        "CLI는 응답에 몇 초 걸려 입력 중 제안에 쓸 수 없습니다. 제안 모델은 ChatGPT, Claude, Gemini에서 고르세요",
     )
 }
 
@@ -2734,8 +2737,12 @@ mod tests {
             .filter(|(_, status)| status.available)
             .map(|(provider, _)| *provider)
             .collect();
-        assert_eq!(offered, [Provider::Codex, Provider::Gemini]);
+        assert_eq!(
+            offered,
+            [Provider::Codex, Provider::Anthropic, Provider::Gemini]
+        );
         assert_eq!(initial.providers[&Provider::Gemini].has_key, Some(false));
+        assert_eq!(initial.providers[&Provider::Anthropic].has_key, Some(false));
         assert_eq!(initial.providers[&Provider::Codex].has_key, None);
         assert!(initial.providers[&Provider::Codex].cli.is_some());
         assert!(initial.providers[&Provider::Gemini].cli.is_none());

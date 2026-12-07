@@ -49,7 +49,7 @@ function aiMethod(provider: AiProvider): AiMethod | undefined {
   return AI_METHODS.find((method) => method.id === provider);
 }
 
-// The connection beside a model: "ChatGPT", "Codex CLI", "Gemini".
+// The connection beside a model: "ChatGPT", "Codex CLI", "Anthropic", "Gemini".
 export function aiProviderLabel(provider: AiProvider): string {
   return t(aiMethod(provider)?.short ?? provider);
 }
@@ -151,9 +151,9 @@ function pick(target: AiModelTarget, model: AiModelRef | null): void {
 // The value of the suggestions picker's "same as the main model".
 const SAME_AS_MAIN = "";
 
-// Suggestions as the user types take a ChatGPT or Gemini API model: a CLI
-// takes seconds per answer.
-const COMPLETE_PROVIDERS: AiProvider[] = ["chatgpt", "gemini"];
+// Suggestions as the user types take a ChatGPT, Claude or Gemini API model:
+// a CLI takes seconds per answer.
+const COMPLETE_PROVIDERS: AiProvider[] = ["chatgpt", "anthropic", "gemini"];
 
 // Whether suggestions as the user types have a connection to use.
 export function aiCompleteReady(status: AiStatus): boolean {
@@ -174,7 +174,7 @@ export function aiSoonPickText(status: AiStatus | null, target: AiModelTarget = 
 
 // The picked model as a button (`<model> · <connection>`, or "모델 선택")
 // opening the searchable list of the models of every connection ready to
-// use, grouped by connection (suggestions: ChatGPT's and Gemini's alone),
+// use, grouped by connection (suggestions: ChatGPT's, Claude's and Gemini's alone),
 // read again as it opens. `where` says where the connections are made;
 // `compact` shows the model's name alone (the connection in its tooltip).
 export function AiModelPicker({
@@ -213,7 +213,7 @@ export function AiModelPicker({
     picked === null
       ? null
       : (modelLists[picked.provider]?.models?.find((model) => model.id === picked.model)?.name ?? picked.model);
-  // Suggestions follow the main model only while it is a ChatGPT or Gemini one.
+  // Suggestions follow the main model only while it is a ChatGPT, Claude or Gemini one.
   const mainFits = status !== null && COMPLETE_PROVIDERS.includes(status.provider) && status.model !== "";
   // A pick whose provider is coming soon: shown as such, not offered again.
   const soon = aiSoonPickText(status, target);

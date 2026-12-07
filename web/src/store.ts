@@ -1631,9 +1631,9 @@ async function installUpdate(): Promise<string> {
 
 // One model is used, picked across the connections that work, each its own
 // provider id: the ChatGPT sign-in (`chatgpt`), the Codex CLI installed and
-// signed in on this computer (`codex`) and a Gemini API key
-// (`gemini`). The other API keys and local model servers are listed as
-// coming soon: they can't be picked.
+// signed in on this computer (`codex`) and a Claude or Gemini API key
+// (`anthropic`, `gemini`). The other API keys and local model servers are
+// listed as coming soon: they can't be picked.
 export type AiProvider =
   | "chatgpt"
   | "codex"

@@ -207,17 +207,17 @@ function providerUnavailableHelp(): ErrorHelp {
   return {
     title: t("아직 쓸 수 없는 제공자입니다"),
     cause: t("고른 모델의 제공자는 곧 지원합니다."),
-    fixes: [t("설정 › AI에서 지금 쓸 수 있는 연결(ChatGPT 로그인, Codex CLI, Gemini API 키)의 모델을 고르세요.")],
+    fixes: [t("설정 › AI에서 지금 쓸 수 있는 연결(ChatGPT 로그인, Codex CLI, Claude·Gemini API 키)의 모델을 고르세요.")],
   };
 }
 
 // Suggestions as the user types asked of a CLI.
 function aiCompleteUnsupportedHelp(): ErrorHelp {
   return {
-    title: t("입력하는 동안 제안은 ChatGPT나 Gemini로만 됩니다"),
+    title: t("입력하는 동안 제안은 ChatGPT, Claude, Gemini로만 됩니다"),
     cause: t("CLI는 답마다 몇 초 걸려 입력 중 제안에 쓸 수 없습니다."),
     fixes: [
-      t("설정 › AI에서 자동 완성 모델로 ChatGPT나 Gemini 모델을 고르세요."),
+      t("설정 › AI에서 자동 완성 모델로 ChatGPT, Claude, Gemini 모델을 고르세요."),
       t("또는 설정 › AI에서 입력하는 동안 제안을 끄세요."),
     ],
   };

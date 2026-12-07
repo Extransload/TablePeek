@@ -3562,8 +3562,8 @@ const EN: Record<string, string> = {
   "키 바꾸기": "Replace key",
   "API 키 받기": "Get an API key",
   "무료 등급 약관": "Free tier terms",
-  "제안에 쓸 ChatGPT나 Gemini 모델입니다. 빠른 모델(GPT mini, Gemini Flash-Lite 급)을 권합니다.":
-    "The ChatGPT or Gemini model suggestions use. A fast one (GPT mini or Gemini Flash-Lite class) is recommended.",
+  "제안에 쓸 ChatGPT, Claude, Gemini 모델입니다. 빠른 모델(GPT mini, Claude Haiku, Gemini Flash-Lite 급)을 권합니다.":
+    "The ChatGPT, Claude or Gemini model suggestions use. A fast one (GPT mini, Claude Haiku or Gemini Flash-Lite class) is recommended.",
   "곧 지원": "Coming soon",
   "다시 확인": "Check again",
   "아래에서 제공자를 연결하세요": "Connect a provider below",
@@ -3616,11 +3616,11 @@ const EN: Record<string, string> = {
   "아직 쓸 수 없는 제공자입니다": "This provider isn't available yet",
   "고른 모델의 제공자는 곧 지원합니다.": "The provider of the model picked is coming soon.",
   "CLI는 답마다 몇 초 걸려 입력 중 제안에 쓸 수 없습니다.": "A CLI takes seconds per answer, too slow for suggestions as you type.",
-  "설정 › AI에서 지금 쓸 수 있는 연결(ChatGPT 로그인, Codex CLI, Gemini API 키)의 모델을 고르세요.":
-    "Pick a model from a connection you can use now (ChatGPT sign-in, Codex CLI, Gemini API key) in Settings › AI.",
-  "입력하는 동안 제안은 ChatGPT나 Gemini로만 됩니다": "Suggestions as you type need ChatGPT or Gemini",
-  "설정 › AI에서 자동 완성 모델로 ChatGPT나 Gemini 모델을 고르세요.":
-    "Pick a ChatGPT or Gemini model as the autocomplete model in Settings › AI.",
+  "설정 › AI에서 지금 쓸 수 있는 연결(ChatGPT 로그인, Codex CLI, Claude·Gemini API 키)의 모델을 고르세요.":
+    "Pick a model from a connection you can use now (ChatGPT sign-in, Codex CLI, Claude or Gemini API key) in Settings › AI.",
+  "입력하는 동안 제안은 ChatGPT, Claude, Gemini로만 됩니다": "Suggestions as you type need ChatGPT, Claude or Gemini",
+  "설정 › AI에서 자동 완성 모델로 ChatGPT, Claude, Gemini 모델을 고르세요.":
+    "Pick a ChatGPT, Claude or Gemini model as the autocomplete model in Settings › AI.",
   "또는 설정 › AI에서 입력하는 동안 제안을 끄세요.": "Or turn off Suggest as you type in Settings › AI.",
   "네트워크나 프록시 설정을 확인하세요.": "Check the network and proxy settings.",
   // ChatGPT sign-in (Settings › AI, AiInlineEdit, ChatGpt.tsx).
@@ -3676,8 +3676,8 @@ const EN: Record<string, string> = {
     "Codex CLI wasn't found. Install it with `npm i -g @openai/codex` or `brew install codex`",
   "Codex CLI에 로그인하지 않았습니다. 터미널에서 `codex login`을 실행하세요":
     "Codex CLI isn't signed in. Run `codex login` in a terminal",
-  "CLI는 응답에 몇 초 걸려 입력 중 제안에 쓸 수 없습니다. 제안 모델은 ChatGPT나 Gemini에서 고르세요":
-    "A CLI takes seconds per answer, too slow for suggestions as you type. Pick a ChatGPT or Gemini model for suggestions",
+  "CLI는 응답에 몇 초 걸려 입력 중 제안에 쓸 수 없습니다. 제안 모델은 ChatGPT, Claude, Gemini에서 고르세요":
+    "A CLI takes seconds per answer, too slow for suggestions as you type. Pick a ChatGPT, Claude or Gemini model for suggestions",
   "CLI가 응답하지 않습니다 (시간 초과)": "The CLI stopped answering (timed out)",
   "`codex debug models`가 실패했습니다": "`codex debug models` failed",
   "Codex가 답하지 못했습니다": "Codex couldn't answer",
@@ -3723,10 +3723,11 @@ const EN: Record<string, string> = {
   "터미널에서 설치한 뒤 다시 확인을 누르세요. Homebrew라면 brew install codex도 됩니다.": "Install it from a terminal, then press Check again. With Homebrew, brew install codex works too.",
   "터미널에서 로그인한 뒤 다시 확인을 누르세요.": "Sign in from a terminal, then press Check again.",
   "키는 OS 키체인에 저장되고 다시 보이지 않습니다. 무료 등급은 하루 한도가 있고 요청이 Google의 모델 개선에 쓰일 수 있습니다.": "The key is kept in the OS keychain and never shown again. The free tier has daily limits, and Google may use its requests to improve its models.",
+  "키는 OS 키체인에 저장되고 다시 보이지 않습니다. 요청마다 Anthropic API 사용료가 듭니다.": "The key is kept in the OS keychain and never shown again. Each request is billed to your Anthropic API account.",
   "Codex CLI 연결은 이 컴퓨터에 설치한 Codex CLI와 그 요금제로 요청합니다. TablePeek은 로그인 정보를 저장하지 않습니다.":
     "The Codex CLI connection sends requests through the Codex CLI installed on this computer, on its own plan. TablePeek stores no sign-in details.",
-  "ChatGPT 로그인이나 Gemini API 키가 필요합니다. Codex CLI로는 쓸 수 없습니다 (답마다 몇 초 걸림).":
-    "Needs the ChatGPT sign-in or a Gemini API key. Codex CLI can't do it (seconds per answer).",
+  "ChatGPT 로그인이나 Claude·Gemini API 키가 필요합니다. Codex CLI로는 쓸 수 없습니다 (답마다 몇 초 걸림).":
+    "Needs the ChatGPT sign-in or a Claude or Gemini API key. Codex CLI can't do it (seconds per answer).",
   // ---- end AI SQL ----
 };
 
@@ -4009,7 +4010,7 @@ const SERVER_PREFIXES: [RegExp, string][] = [
   [/^ChatGPT 모델 목록을 읽지 못했습니다: /, "Couldn't read the ChatGPT models: "],
   [/^토큰 교환 실패 \((\d+)\): /, "Token exchange failed ($1): "],
   [/^응답이 끝나지 않았습니다 \((.*)\)$/, "The answer didn't finish ($1)"],
-  [/^(\S+)는 곧 지원합니다\. 설정 › AI에서 ChatGPT, Codex CLI, Gemini 중 하나를 고르세요$/, "$1 is coming soon. Pick ChatGPT, Codex CLI or Gemini in Settings › AI"],
+  [/^(\S+)는 곧 지원합니다\. 설정 › AI에서 ChatGPT, Codex CLI, Claude, Gemini 중 하나를 고르세요$/, "$1 is coming soon. Pick ChatGPT, Codex CLI, Claude or Gemini in Settings › AI"],
   [/^Codex 모델 목록을 읽지 못했습니다: /, "Couldn't read the Codex models: "],
   [/^작업 폴더를 만들 수 없습니다: /, "Can't create the working folder: "],
   [/^Codex CLI를 실행할 수 없습니다: /, "Can't run Codex CLI: "],
