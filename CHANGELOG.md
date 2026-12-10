@@ -4,6 +4,10 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.20.0] - 2026-12-10
+
+Write SQL with Claude through an Anthropic API key.
+
 ### Added
 
 - **Claude through an Anthropic API key.** Settings › AI › Claude · Anthropic takes an API key (kept in the OS keychain, never shown again; **Get an API key** opens the Claude Console). Its models are listed from your account, and any of them can write SQL or, a fast one such as Claude Haiku, suggest as you type. Requests go from the TablePeek server straight to Anthropic and are billed to your API account.
@@ -435,7 +439,8 @@ The first versioned release of TablePeek: a local-first database client with a R
 - **Releases.** Prebuilt archives for macOS (Apple silicon and Intel), Linux (x86_64 and aarch64), and Windows (x86_64) on GitHub Releases with `SHA256SUMS`, beside source builds.
 - **Version and updates.** `tablepeek --version` and `GET /api/version` report the version, commit, build kind (release or source), and target. An in-app notice says when a newer stable release is out, with a link to its notes, update steps for release and source installs, and "skip this version". GitHub Releases is checked at most once a day and nothing is shown when offline. Turn the check off under Settings > General or with `TABLEPEEK_NO_UPDATE_CHECK=1`; `TABLEPEEK_UPDATE_URL` points it at another endpoint.
 
-[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.19.6...HEAD
+[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.20.0...HEAD
+[0.20.0]: https://github.com/Extransload/TablePeek/compare/v0.19.6...v0.20.0
 [0.19.6]: https://github.com/Extransload/TablePeek/compare/v0.19.5...v0.19.6
 [0.19.5]: https://github.com/Extransload/TablePeek/compare/v0.19.4...v0.19.5
 [0.19.4]: https://github.com/Extransload/TablePeek/compare/v0.19.3...v0.19.4
