@@ -1689,6 +1689,8 @@ export interface AiStatus {
   provider: AiProvider;
   model: string;
   autocomplete: boolean;
+  // Whether the AI may run small read-only queries to see real values.
+  data: boolean;
   complete_model: AiModelRef | null;
   providers: Record<Exclude<AiProvider, "chatgpt">, AiProviderStatus>;
   chatgpt: ChatGptStatus;
@@ -1706,6 +1708,7 @@ export interface AiPatch {
   provider?: AiProvider;
   model?: string;
   autocomplete?: boolean;
+  data?: boolean;
   complete_model?: AiModelRef | null;
 }
 
@@ -1956,11 +1959,17 @@ export interface GeneratedSql {
   sql: string;
   read_only: boolean;
   // Where the time went, in milliseconds from the request.
-  timing?: { schema_ms: number; first_ms: number | null; total_ms: number };
+  timing?: { schema_ms: number; first_ms: number | null; total_ms: number; steps?: number };
+  // The SQL checked on the database (EXPLAIN); absent when not checked.
+  check?: { ok: true } | { ok: false; message: string };
 }
 
-// What the server is doing before the SQL starts to come.
-export type AiProgress = { status: "schema" } | { status: "model"; tables: number };
+// What the server is doing before the SQL starts to come. `tool`: a lookup
+// the model makes (`tool` may be a name this page does not know).
+export type AiProgress =
+  | { status: "schema" }
+  | { status: "model"; tables: number }
+  | { status: "tool"; tool: string; detail: string };
 
 type AiLine =
   | AiProgress

@@ -4,6 +4,15 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Changed
+
+- **Write SQL with AI looks at the database before it answers.** The model no longer writes from the table list alone: it reads the tables it will use and those linking them (columns, keys, enum values, indexes, foreign keys both ways, row counts), checks its SQL with `EXPLAIN` (never `EXPLAIN ANALYZE`) and fixes what the database reports. The box shows each lookup as it happens, and the finished answer says whether the database took it. Statements it runs show in the console log, stop when you run your own, and never run inside a transaction you opened.
+
+### Added
+
+- **Let the AI look at values.** A new switch in Settings › AI, off by default, lets the model run read-only queries of 20 rows at most before it writes, to see how a status is stored or what a JSON column holds. Their results go to the AI provider; with the switch off, no row data does. On a ten-table test shop, eight Korean requests that hinge on stored values (`kakaopay`, `captured`, a JSON flag) came back right 16 times out of 16 with it on, against 4 of 8 before; answers through the Codex CLI take about 18 s instead of 8.
+- **The Codex CLI gets the same lookups**, over MCP at TablePeek's own address for the one run.
+
 ## [0.20.0] - 2026-12-10
 
 Write SQL with Claude through an Anthropic API key.

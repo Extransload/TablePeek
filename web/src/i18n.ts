@@ -3534,8 +3534,11 @@ const EN: Record<string, string> = {
   // ---- end Quick Look large JSON view ----
   // ---- AI SQL (Settings → AI, AiInlineEdit, the editor's suggestions) ----
   "AI로 SQL 작성": "Write SQL with AI",
-  "스키마(테이블·열 이름과 타입·키)와 요청, 선택한 SQL(제안을 켜면 커서 앞뒤의 SQL)만 제공자에게 보내고 행 데이터는 보내지 않습니다.":
-    "Only the schema (table and column names, types, keys), your request and the selected SQL (with suggestions on, the SQL around the cursor) go to the provider; row data never does.",
+  "스키마(테이블·열 이름과 타입·키)와 요청, 선택한 SQL(제안을 켜면 커서 앞뒤의 SQL)을 제공자에게 보내고, 행 데이터는 아래 스위치를 켰을 때만 보냅니다.":
+    "The schema (table and column names, types, keys), your request and the selected SQL (with suggestions on, the SQL around the cursor) go to the provider; row data is sent only when the switch below is on.",
+  "AI가 표의 값을 보게 하기": "Let the AI look at values",
+  "켜면 AI가 쓰기 전에 읽기 전용 쿼리(한 번에 20행까지)로 실제 값과 JSON 구조를 확인하고, 그 결과가 AI 제공자에게 전송됩니다. 끄면 표·칸 이름, 인덱스, 실행 계획만 봅니다.":
+    "When on, the AI runs read-only queries (up to 20 rows each) to see real values and JSON shapes before it writes, and their results go to the AI provider. When off, it sees only table and column names, indexes and query plans.",
   "쿼리 탭에서 요청을 글로 적으면 SQL을 에디터에 바로 써 줍니다. 받을지는 직접 고르고, 실행도 직접 합니다.":
     "Describe a query in a query tab and the SQL is written straight into the editor. You choose whether to keep it, and you run it yourself.",
   "입력하는 동안 제안": "Suggest as you type",
@@ -3579,6 +3582,13 @@ const EN: Record<string, string> = {
   "멈추기": "Stop",
   "스키마 읽는 중…": "Reading the schema…",
   "모델이 답을 준비하는 중…": "Waiting for the model…",
+  "표 구조 보는 중: {detail}": "Looking at tables: {detail}",
+  "값 확인 중: {detail}": "Looking at values: {detail}",
+  "DB에서 SQL 점검 중…": "Checking the SQL on the database…",
+  "살펴보는 중…": "Looking things up…",
+  "DB 점검 통과 (실행 계획)": "Checked on the database (plan)",
+  "DB 점검 실패: {message}": "Database check failed: {message}",
+  "조회 {n}번": "{n} lookups",
   "SQL을 쓰는 중…": "Writing SQL…",
   "AI가 SQL을 쓰지 않았습니다": "The AI wrote no SQL",
   "SQL을 에디터에 썼습니다. {accept}로 수락하고 Esc로 거부합니다.":

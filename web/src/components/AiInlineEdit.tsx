@@ -74,14 +74,32 @@ function seconds(ms: number): string {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-// Where the time went: reading the schema, the wait for the first text, all of it.
+// Where the time went: reading the schema, the wait for the first text, all of
+// it, and how many lookups the model made.
 function timingText(timing: NonNullable<GeneratedSql["timing"]>): string {
   const parts = [`${t("스키마")} ${seconds(timing.schema_ms)}`];
   if (timing.first_ms !== null) {
     parts.push(`${t("첫 응답")} ${seconds(timing.first_ms)}`);
   }
   parts.push(`${t("전체")} ${seconds(timing.total_ms)}`);
+  if (timing.steps !== undefined && timing.steps > 0) {
+    parts.push(t("조회 {n}번", { n: String(timing.steps) }));
+  }
   return parts.join(" · ");
+}
+
+// What a lookup the model makes is shown as (a tool this page does not know: generic text).
+function toolText(progress: { tool: string; detail: string }): string {
+  switch (progress.tool) {
+    case "describe_tables":
+      return t("표 구조 보는 중: {detail}", { detail: progress.detail });
+    case "run_query":
+      return t("값 확인 중: {detail}", { detail: progress.detail });
+    case "check_sql":
+      return t("DB에서 SQL 점검 중…");
+    default:
+      return t("살펴보는 중…");
+  }
 }
 
 // An Enter typed right after the IME committed the request is the same press.
@@ -217,7 +235,14 @@ export function AiInlineEdit({ view, conn, control, onClose, onOpenSettings }: A
         request.context.trim() === "" ? undefined : request.context,
         (progress) => {
           if (!controller.signal.aborted) {
-            setPhase((phase) => (phase.kind === "streaming" ? { ...phase, progress } : phase));
+            // The model stopped writing to look something up: the text it wrote goes.
+            const lookup = progress.status === "tool";
+            if (lookup) {
+              putBack();
+            }
+            setPhase((phase) =>
+              phase.kind === "streaming" ? { ...phase, progress, writing: lookup ? false : phase.writing } : phase,
+            );
           }
         },
         (sql) => {
@@ -433,10 +458,16 @@ export function AiInlineEdit({ view, conn, control, onClose, onOpenSettings }: A
   let shown: string | null = null;
   let heard = "";
   if (phase.kind === "streaming") {
-    const step = phase.progress?.status === "model" ? t("모델이 답을 준비하는 중…") : t("스키마 읽는 중…");
+    const progress = phase.progress;
+    const step =
+      progress?.status === "model"
+        ? t("모델이 답을 준비하는 중…")
+        : progress?.status === "tool"
+          ? toolText(progress)
+          : t("스키마 읽는 중…");
     shown = phase.writing
       ? t("SQL을 쓰는 중…")
-      : phase.progress?.status === "model"
+      : progress !== null && progress.status !== "schema"
         ? `${step} ${Math.floor((now - phase.since) / 1000)}s`
         : step;
     heard = phase.writing ? t("SQL을 쓰는 중…") : step;
@@ -446,6 +477,12 @@ export function AiInlineEdit({ view, conn, control, onClose, onOpenSettings }: A
         ? t("AI가 SQL을 쓰지 않았습니다")
         : `${t("SQL을 에디터에 썼습니다. {accept}로 수락하고 Esc로 거부합니다.", { accept: acceptHint })}${
             phase.result.read_only ? "" : ` ${t("데이터를 바꿀 수 있는 문장")}`
+          }${
+            phase.result.check === undefined
+              ? ""
+              : phase.result.check.ok
+                ? ` ${t("DB 점검 통과 (실행 계획)")}`
+                : ` ${t("DB 점검 실패: {message}", { message: phase.result.check.message })}`
           }`;
     if (phase.result.sql === "") {
       shown = t("AI가 SQL을 쓰지 않았습니다");
@@ -482,6 +519,22 @@ export function AiInlineEdit({ view, conn, control, onClose, onOpenSettings }: A
       <span key="timing" className="ai-inline-timing" title={timingText(phase.result.timing)}>
         {timingText(phase.result.timing)}
       </span>
+    ) : null,
+    phase.kind === "done" && phase.result.sql !== "" && phase.result.check !== undefined ? (
+      phase.result.check.ok ? (
+        <span key="check" className="ai-inline-timing" title={t("DB 점검 통과 (실행 계획)")}>
+          {t("DB 점검 통과 (실행 계획)")}
+        </span>
+      ) : (
+        <span
+          key="check"
+          className="ai-inline-warning"
+          title={t("DB 점검 실패: {message}", { message: phase.result.check.message })}
+        >
+          <AlertIcon size={11} />
+          {t("DB 점검 실패: {message}", { message: phase.result.check.message })}
+        </span>
+      )
     ) : null,
     chatGptSignedIn ? (
       <span key="plan" className="ai-inline-plan">

@@ -306,13 +306,26 @@ pub(crate) struct Run {
     ended: bool,
 }
 
-/// Starts `cli` on `model` with the request on stdin.
+/// Where a run reaches TablePeek's tools over MCP (agent.rs), and the token
+/// it sends there.
+pub(crate) struct Link {
+    pub url: String,
+    pub token: String,
+}
+
+/// The environment variable a run reads the token from, so that it never
+/// shows in the process list.
+const TOKEN_VAR: &str = "TABLEPEEK_AI_TOKEN";
+
+/// Starts `cli` on `model` with the request on stdin, and with the tools at
+/// `link` when there are some.
 pub(crate) fn start(
     cli: Cli,
     path: &Path,
     model: &str,
     system: &str,
     user: &str,
+    link: Option<&Link>,
 ) -> Result<Run, String> {
     // An empty folder of its own: nothing of the user's for it to read.
     let dir = std::env::temp_dir().join("tablepeek-ai-cli");
@@ -331,10 +344,18 @@ pub(crate) fn start(
                 "read-only",
                 "-c",
                 "model_reasoning_effort=\"low\"",
-                "-m",
-                model,
-                "-",
             ]);
+            if let Some(link) = link {
+                command
+                    .arg("-c")
+                    .arg(format!("mcp_servers.tablepeek.url=\"{}\"", link.url))
+                    .arg("-c")
+                    .arg(format!(
+                        "mcp_servers.tablepeek.env_http_headers={{\"x-tablepeek-token\"=\"{TOKEN_VAR}\"}}"
+                    ))
+                    .env(TOKEN_VAR, &link.token);
+            }
+            command.args(["-m", model, "-"]);
             // Codex keeps its own instructions; ours lead the prompt.
             format!("{system}\n\n{user}")
         }
@@ -415,12 +436,18 @@ impl Run {
     }
 }
 
-/// Codex's JSONL: the answer comes whole in an `agent_message` item.
+/// Codex's JSONL: each message comes whole in an `agent_message` item (the
+/// last is the answer), and each call of TablePeek's tools as an
+/// `mcp_tool_call` item when it starts.
 fn codex_event(value: &Value) -> Option<Event> {
     match value["type"].as_str()? {
         "item.completed" if value["item"]["type"] == "agent_message" => {
-            Some(Event::Text(value["item"]["text"].as_str()?.to_string()))
+            Some(Event::Answer(value["item"]["text"].as_str()?.to_string()))
         }
+        "item.started" if value["item"]["type"] == "mcp_tool_call" => Some(Event::Tool {
+            name: value["item"]["tool"].as_str()?.to_string(),
+            args: value["item"]["arguments"].clone(),
+        }),
         "turn.completed" => Some(Event::Done),
         "turn.failed" => Some(Event::Error {
             code: None,

@@ -8,10 +8,13 @@
 //! address). The provider, each one's model and address live in `ai.json` in
 //! the settings folder; each provider's API key lives only in the OS keychain
 //! (`ai:<provider>`). A request sends the provider the connection's schema
-//! (table and column names, types, keys, foreign keys), the engine's name,
-//! the request and the SQL the user selected: never rows. The answer streams
-//! back to the page as NDJSON and only ever goes into the editor; nothing
-//! here runs it.
+//! (table and column names, types, keys, foreign keys), the engine's name and
+//! version, the request and the SQL the user selected. The model then looks
+//! at the connection with tools (ai/agent.rs): it describes tables and checks
+//! its SQL with EXPLAIN, never ANALYZE; rows reach it only when the user
+//! turns on "Let the AI look at values" (`data`), and then only through
+//! read-only queries of 20 rows at most. The answer streams back to the page
+//! as NDJSON and only ever goes into the editor; nothing here runs it.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::Infallible;
@@ -25,12 +28,12 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post, put};
 use axum::Router;
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tablepeek_engine::registry;
 use tablepeek_types::{ApiError, Relation, TableSchema};
 
+mod agent;
 mod cli;
 mod usage;
 
@@ -80,6 +83,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/ai/usage", get(usage_of))
         .route("/api/ai/sql", post(generate))
         .route("/api/ai/complete", post(complete))
+        // A CLI's run reaches its tools here (agent.rs).
+        .route("/api/ai/mcp/{nonce}", post(agent::mcp))
         .route(
             "/api/ai/chatgpt/login",
             post(chatgpt_login).delete(chatgpt_login_cancel),
@@ -205,6 +210,9 @@ struct AiFile {
     /// Suggestions while typing (POST /api/ai/complete).
     #[serde(default)]
     autocomplete: bool,
+    /// The model may read rows through read-only queries (agent.rs).
+    #[serde(default)]
+    data: bool,
     /// The model the suggestions use; none is the picked model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     complete_model: Option<ModelRef>,
@@ -275,6 +283,8 @@ pub struct AiSettings {
     usage: tokio::sync::Mutex<UsageFile>,
     /// The Codex CLI's account and usage as last read live.
     codex_usage: tokio::sync::Mutex<Option<(Instant, Value)>>,
+    /// The tools lent to CLI runs, by their MCP address's secret.
+    lent: agent::Lent,
 }
 
 impl AiSettings {
@@ -302,6 +312,7 @@ impl AiSettings {
             usage_path,
             usage: tokio::sync::Mutex::new(usage_file),
             codex_usage: tokio::sync::Mutex::new(None),
+            lent: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -442,6 +453,8 @@ struct AiStatus {
     /// Suggestions while typing, and the model they use (null: `model`).
     autocomplete: bool,
     complete_model: Option<ModelRef>,
+    /// The model may read rows (Settings › AI's "Let the AI look at values").
+    data: bool,
     /// Every provider but ChatGPT: offered yet, and a CLI's state.
     providers: BTreeMap<Provider, ProviderStatus>,
     chatgpt: chatgpt::Status,
@@ -490,6 +503,7 @@ async fn status_of(file: &AiFile, ai: &AiSettings, fresh: bool) -> AiStatus {
         model: file.model().to_string(),
         autocomplete: file.autocomplete,
         complete_model: file.complete_model.clone(),
+        data: file.data,
         providers,
         chatgpt: ai.chatgpt.status().await,
     }
@@ -542,6 +556,7 @@ struct AiPatch {
     provider: Option<String>,
     model: Option<String>,
     autocomplete: Option<bool>,
+    data: Option<bool>,
     #[serde(default, deserialize_with = "present")]
     complete_model: Option<Option<ModelPatch>>,
 }
@@ -594,6 +609,9 @@ async fn configure(
     let file = update_file(&state, |next| {
         if let Some(autocomplete) = patch.autocomplete {
             next.autocomplete = autocomplete;
+        }
+        if let Some(data) = patch.data {
+            next.data = data;
         }
         if let Some(target) = complete_model {
             next.complete_model = target;
@@ -1038,8 +1056,9 @@ struct GenerateRequest {
 
 /// POST /api/ai/sql. Failures known at once are plain errors; after that the
 /// body is NDJSON: `{"status":"schema"}` while the schema is read,
-/// `{"status":"model","tables":n}` while the model works, `{"partial": sql so
-/// far}` lines, then `{"done": {sql, read_only, timing}}` or `{"error":
+/// `{"status":"model","tables":n}` while the model works, `{"status":"tool",
+/// "tool", "detail"}` before each lookup it makes, `{"partial": sql so far}`
+/// lines, then `{"done": {sql, read_only, timing, check?}}` or `{"error":
 /// {code, message}}`. A page that stops reading drops the provider's request
 /// with it.
 async fn generate(
@@ -1099,6 +1118,14 @@ async fn generate(
         prompt: prompt.to_string(),
         provider: file.provider,
         call,
+        data: file.data,
+        // Where a CLI reaches this server again: the address the page used,
+        // which the host guard let through.
+        base: headers
+            .get(header::HOST)
+            .and_then(|host| host.to_str().ok())
+            .map(str::to_string),
+        token: state.token.clone(),
         started: Instant::now(),
     };
     Ok(answer(ask))
@@ -1219,9 +1246,9 @@ async fn complete(
     let after = head(&req.after, AFTER_LIMIT);
     let (slot, label, family) = sql_target(&state, req.conn.as_deref()).await?;
     let call = call_for(&state, provider, model.to_string()).await?;
-    let (tables, relations) = state.ai.schema(&slot).await?;
+    let schema = state.ai.schema(&slot, &family).await?;
     let system = complete_system_prompt(&label, &family);
-    let user = complete_user_prompt(&label, &tables, &relations, before, after);
+    let user = complete_user_prompt(&label, &schema.tables, &schema.relations, before, after);
     let asked = async {
         let sent = call.send(&system, &user).await;
         state.ai.after_send(provider, &call.model, &sent).await;
@@ -1314,8 +1341,14 @@ async fn collect(mut feed: Feed) -> ApiResult<String> {
                         Json(stream_api_error(code, &message)),
                     ));
                 }
-                // Suggestions don't update what the settings show.
-                Event::Done | Event::Skip | Event::Limits(_) => {}
+                // Suggestions don't update what the settings show, and are
+                // asked without tools.
+                Event::Answer(text) => raw = text,
+                Event::Done
+                | Event::Limits(_)
+                | Event::Call { .. }
+                | Event::Item(_)
+                | Event::Tool { .. } => {}
             }
         }
     }
@@ -1378,38 +1411,47 @@ const SCHEMA_TTL: Duration = Duration::from_secs(120);
 /// A connection's schema as last read, for requests that follow soon.
 struct CachedSchema {
     at: Instant,
+    schema: Schema,
+}
+
+/// What a request tells the model of the connection.
+#[derive(Clone)]
+struct Schema {
     /// The database it was read in (a switch reads again).
     database: Option<String>,
     tables: Arc<Vec<TableSchema>>,
     relations: Arc<Vec<Relation>>,
+    /// The server's version as it reports it.
+    version: Option<String>,
 }
 
 impl AiSettings {
-    /// The connection's tables and foreign keys, read again only after a
-    /// while or another database.
-    async fn schema(
-        &self,
-        slot: &ConnSlot,
-    ) -> Result<(Arc<Vec<TableSchema>>, Arc<Vec<Relation>>), (StatusCode, Json<ApiError>)> {
+    /// The connection's tables, foreign keys and version, read again only
+    /// after a while or another database.
+    async fn schema(&self, slot: &ConnSlot, family: &str) -> ApiResult<Schema> {
         let database = slot.last_summary().and_then(|summary| summary.path);
         if let Some(cached) = lock(&self.schemas).get(&slot.id) {
-            if cached.database == database && cached.at.elapsed() < SCHEMA_TTL {
-                return Ok((cached.tables.clone(), cached.relations.clone()));
+            if cached.schema.database == database && cached.at.elapsed() < SCHEMA_TTL {
+                return Ok(cached.schema.clone());
             }
         }
         let tables = Arc::new(slot.engine.schema(false).await.map_err(engine_error)?);
         // Foreign keys only help; an engine without them (CQL) still writes.
         let relations = Arc::new(slot.engine.relations(false).await.unwrap_or_default());
+        let schema = Schema {
+            database,
+            tables,
+            relations,
+            version: agent::server_version(slot, family).await,
+        };
         lock(&self.schemas).insert(
             slot.id.clone(),
             CachedSchema {
                 at: Instant::now(),
-                database,
-                tables: tables.clone(),
-                relations: relations.clone(),
+                schema: schema.clone(),
             },
         );
-        Ok((tables, relations))
+        Ok(schema)
     }
 }
 
@@ -1429,14 +1471,13 @@ struct Ask {
     prompt: String,
     call: Call,
     provider: Provider,
+    /// The model may read rows (Settings › AI).
+    data: bool,
+    /// This server's address as the page reached it, and its token: where a
+    /// CLI calls the tools.
+    base: Option<String>,
+    token: Arc<str>,
     started: Instant,
-}
-
-enum Step {
-    Start(Box<Ask>),
-    Schema(Box<Ask>),
-    Send(Box<Ask>, String, String, u64),
-    Relay(Box<Relay>),
 }
 
 fn millis(since: Instant) -> u64 {
@@ -1447,67 +1488,20 @@ fn line(value: &Value) -> Bytes {
     Bytes::from(format!("{value}\n"))
 }
 
-/// The answer as NDJSON: which step it is on, then the SQL as it comes.
+/// The answer as NDJSON, written by the agent (agent.rs) as it goes.
 fn answer(ask: Ask) -> Response {
-    let steps = futures_util::stream::unfold(Some(Step::Start(Box::new(ask))), |step| async move {
-        match step? {
-            Step::Start(ask) => Some((
-                line(&json!({ "status": "schema" })),
-                Some(Step::Schema(ask)),
-            )),
-            Step::Schema(ask) => match ask.ai.schema(&ask.slot).await {
-                Err((_, Json(error))) => Some((line(&json!({ "error": error })), None)),
-                Ok((tables, relations)) => {
-                    let system = system_prompt(&ask.label, &ask.family);
-                    let user = user_prompt(
-                        &ask.label,
-                        &tables,
-                        &relations,
-                        ask.context.as_deref(),
-                        &ask.prompt,
-                    );
-                    let status = json!({ "status": "model", "tables": tables.len() });
-                    let schema_ms = millis(ask.started);
-                    Some((
-                        line(&status),
-                        Some(Step::Send(ask, system, user, schema_ms)),
-                    ))
-                }
-            },
-            Step::Send(ask, system, user, schema_ms) => {
-                let sent = ask.call.send(&system, &user).await;
-                ask.ai
-                    .after_send(ask.provider, &ask.call.model, &sent)
-                    .await;
-                match sent {
-                    Err((_, Json(error))) => Some((line(&json!({ "error": error })), None)),
-                    Ok(feed) => {
-                        relay_next(Box::new(Relay {
-                            feed,
-                            ai: ask.ai.clone(),
-                            provider: ask.provider,
-                            raw: String::new(),
-                            done: false,
-                            shown: 0,
-                            last: Instant::now(),
-                            started: ask.started,
-                            schema_ms,
-                            first_ms: None,
-                        }))
-                        .await
-                    }
-                }
-            }
-            Step::Relay(relay) => relay_next(relay).await,
-        }
-    })
-    .map(Ok::<_, Infallible>);
+    let (sender, receiver) = tokio::sync::mpsc::channel::<Bytes>(32);
+    tokio::spawn(agent::run(ask, agent::Out::new(sender)));
+    let lines = futures_util::stream::unfold(receiver, |mut receiver| async move {
+        let line = receiver.recv().await?;
+        Some((Ok::<_, Infallible>(line), receiver))
+    });
     (
         [
             (header::CONTENT_TYPE, "application/x-ndjson"),
             (header::CACHE_CONTROL, "no-cache"),
         ],
-        Body::from_stream(steps),
+        Body::from_stream(lines),
     )
         .into_response()
 }
@@ -1526,7 +1520,9 @@ async fn stored_key(provider: Provider) -> ApiResult<Option<String>> {
     Ok(key)
 }
 
-fn system_prompt(label: &str, family: &str) -> String {
+/// The instructions: the answer's shape, and with `tools` the way to look
+/// at the database before answering (`cli`: a CLI with tools of its own).
+fn system_prompt(label: &str, family: &str, tools: Option<&agent::Tools>, cli: bool) -> String {
     let mut text = format!(
         "You write {label} queries for TablePeek, a database client. Turn the user's request into one {label} statement, or a few only when the request needs them.\n\
          - Always start the answer with a `--` comment line that sums up what the query does (what it returns or changes), in the request's language, and put the query on the lines below it. For example:\n\
@@ -1537,13 +1533,45 @@ fn system_prompt(label: &str, family: &str) -> String {
          - When changing given SQL, answer with the whole changed SQL under a summary line rewritten for the change: replace the summary it already has, never stack a second one.\n\
          - Use only the tables and columns in the schema, and quote identifiers the way {label} needs.\n\
          - Read (SELECT) unless the request asks to change data or structure.\n\
+         - For relative dates (today, this month, the last 7 days) use the database's own date functions, not a date written out.\n\
          - If the schema can't answer the request, reply with a single `--` comment saying why.\n\
+         - If the request isn't for data or SQL (a greeting, a question about you), reply with a single `--` comment saying what you can do, and no SQL.\n\
          - The request may be in any language: keep names as in the schema and write comments in the request's language.\n"
     );
     if let Some(note) = family_note(family) {
         text.push_str("- ");
         text.push_str(note);
         text.push('\n');
+    }
+    let Some(tools) = tools else {
+        return text;
+    };
+    text.push_str(
+        "\nBefore you answer, look at the database with your tools; never guess a column, a join or a value. A request that isn't for data (a greeting) gets its answer at once, without tools.\n\
+         - The schema below is an overview. Call describe_tables on every table you will use and on the tables that link them, several in one call: their real columns, indexes, foreign keys both ways, and row counts. Join on the keys you see there; where there is no foreign key, join on the matching id column and say so in a `--` note.\n",
+    );
+    if tools.reads() {
+        text.push_str(
+            "- Every value you compare a column with (a status, a type or method code, a grade, a name, a key or value inside a JSON column) must be one you have seen with run_query: the request's words are rarely the stored values (\"cancelled\" may be stored as CANCELLED, canceled or a code). Before writing such a literal, look at the column's values (SELECT DISTINCT col FROM t LIMIT 50; for JSON, a few rows of it), several columns in one query where you can. Keep each look small: a LIMIT, no sort over a big table.\n",
+        );
+    } else {
+        text.push_str(
+            "- You can't see rows. Where the request needs a value you can't know (a code, a status as stored, a JSON key), take the best hint the table details give (enum values, defaults, comments), and add a `--` note naming each value you guessed.\n",
+        );
+    }
+    text.push_str(
+        "- Write efficient SQL for the row counts you saw: filter and join on indexed columns; keep functions and casts off indexed columns in WHERE and ON; use EXISTS for \"has any\" rather than a join with DISTINCT; aggregate a big table before joining it when that cuts rows; select only the columns the request needs.\n",
+    );
+    if tools.checks() {
+        text.push_str(
+            "- Check your final SQL with check_sql (EXPLAIN only: nothing runs). Fix every error it reports and check again; where its plan scans a big table that an index you saw would serve, rewrite to use it.\n",
+        );
+    }
+    text.push_str(
+        "- Call tools without writing anything around them; write only the final answer.\n",
+    );
+    if cli {
+        text.push_str("- Use only the tablepeek tools: no shell commands, no files.\n");
     }
     text
 }
@@ -1561,6 +1589,7 @@ fn family_note(family: &str) -> Option<&'static str> {
 
 fn user_prompt(
     label: &str,
+    about: &str,
     tables: &[TableSchema],
     relations: &[Relation],
     context: Option<&str>,
@@ -1570,7 +1599,7 @@ fn user_prompt(
         Some(sql) => format!("{request}\n{sql}"),
         None => request.to_string(),
     };
-    let mut text = format!("{label} schema:\n");
+    let mut text = format!("{about}{label} schema:\n");
     text.push_str(&schema_text(tables, relations, &hint, SCHEMA_BUDGET));
     if let Some(sql) = context {
         text.push_str(
@@ -1777,47 +1806,22 @@ impl Call {
         }
     }
 
-    fn body(&self, wire: Wire, system: &str, user: &str) -> Value {
-        match wire {
-            Wire::Anthropic => json!({
-                "model": self.model,
-                "max_tokens": ANTHROPIC_MAX_TOKENS,
-                "stream": true,
-                "system": system,
-                "messages": [{ "role": "user", "content": user }],
-            }),
-            Wire::OpenAi => {
-                let mut body = json!({
-                    "model": self.model,
-                    "stream": true,
-                    "messages": [
-                        { "role": "system", "content": system },
-                        { "role": "user", "content": user },
-                    ],
-                });
-                if let Some(effort) = self.effort {
-                    body["reasoning_effort"] = json!(effort);
-                }
-                body
-            }
-            // The plan takes the Responses API only, streamed and not stored,
-            // without sampling fields.
-            Wire::Responses => json!({
-                "model": self.model,
-                "instructions": system,
-                "input": [{ "role": "user", "content": user }],
-                "store": false,
-                "stream": true,
-            }),
+    /// The API the provider speaks; none for a CLI.
+    fn wire(&self) -> Option<Wire> {
+        match &self.api {
+            Api::Chat(_) => Some(Wire::OpenAi),
+            Api::Anthropic => Some(Wire::Anthropic),
+            Api::Responses(_) => Some(Wire::Responses),
+            Api::Cli(..) => None,
         }
     }
 
-    /// The provider's answer once it says yes (a CLI, once started); its
-    /// refusal as an error.
+    /// The provider's answer to `system` and `user` alone, without tools
+    /// (a CLI, once started); its refusal as an error.
     async fn send(&self, system: &str, user: &str) -> ApiResult<Feed> {
-        let (url, wire) = match &self.api {
+        let wire = match &self.api {
             Api::Cli(cli, program) => {
-                return cli::start(*cli, program, &self.model, system, user)
+                return cli::start(*cli, program, &self.model, system, user, None)
                     .map(|run| Feed::Cli(Box::new(run)))
                     .map_err(|message| {
                         (
@@ -1826,14 +1830,22 @@ impl Call {
                         )
                     });
             }
-            Api::Chat(url) => (url.as_str(), Wire::OpenAi),
-            Api::Anthropic => (ANTHROPIC_URL, Wire::Anthropic),
-            Api::Responses(url) => (url.as_str(), Wire::Responses),
+            Api::Chat(_) => Wire::OpenAi,
+            Api::Anthropic => Wire::Anthropic,
+            Api::Responses(_) => Wire::Responses,
         };
+        let talk = agent::Talk::new(wire, system.to_string(), user.to_string());
+        self.post(wire, talk.body(self, &[], true)).await
+    }
+
+    /// The provider's answer to `body` once it says yes; its refusal as an
+    /// error.
+    async fn post(&self, wire: Wire, body: Value) -> ApiResult<Feed> {
+        let url = self.endpoint();
         let mut request = http()?
             .post(url)
             .header(header::ACCEPT, "text/event-stream")
-            .json(&self.body(wire, system, user));
+            .json(&body);
         if let Some(key) = &self.key {
             request = match wire {
                 Wire::Anthropic => request
@@ -1903,7 +1915,7 @@ impl Feed {
                         lines
                             .push(&chunk)
                             .iter()
-                            .map(|data| wire.event(data))
+                            .flat_map(|data| wire.event(data))
                             .collect(),
                     )),
                 }
@@ -2118,18 +2130,40 @@ fn error_message(body: &str) -> String {
 
 #[derive(Debug, Clone, Copy)]
 enum Wire {
-    /// Chat completions: `choices[0].delta.content`, ended by `[DONE]`.
+    /// Chat completions: `choices[0].delta.content` and `.tool_calls`, ended
+    /// by `[DONE]`.
     OpenAi,
-    /// Messages: `content_block_delta` events carrying `text_delta`.
+    /// Messages: `content_block_delta` events carrying `text_delta`, tool
+    /// calls in `tool_use` blocks.
     Anthropic,
     /// Responses (the ChatGPT plan): `response.output_text.delta` events,
-    /// done only at `response.completed`.
+    /// finished output items, done only at `response.completed`.
     Responses,
 }
 
 #[derive(Debug, PartialEq)]
 enum Event {
     Text(String),
+    /// The whole answer so far, in place of what came before (a CLI's
+    /// message, which comes whole).
+    Answer(String),
+    /// A piece of a tool call the model is making: its place in the reply,
+    /// and what came of its id, name, arguments and (Gemini) what goes back
+    /// with it.
+    Call {
+        index: usize,
+        id: Option<String>,
+        name: Option<String>,
+        args: String,
+        extra: Option<Value>,
+    },
+    /// A finished output item (Responses), sent back with the next turn.
+    Item(Value),
+    /// A tool a CLI calls itself (Codex, over MCP).
+    Tool {
+        name: String,
+        args: Value,
+    },
     /// What is left of the plan, from ChatGPT's answer headers.
     Limits(Vec<Window>),
     /// The answer is complete (Responses says so; the others just end).
@@ -2138,7 +2172,6 @@ enum Event {
         code: Option<String>,
         message: String,
     },
-    Skip,
 }
 
 /// A ChatGPT plan (or the app's share of it) used up.
@@ -2155,27 +2188,28 @@ fn event_error(code: Option<&Value>, message: Option<&Value>, fallback: &str) ->
 }
 
 impl Wire {
-    /// One server-sent event's data.
-    fn event(self, data: &str) -> Event {
+    /// One server-sent event's data, as what it says.
+    fn event(self, data: &str) -> Vec<Event> {
         let data = data.trim();
         if data.is_empty() || data == "[DONE]" {
-            return Event::Skip;
+            return Vec::new();
         }
         let Ok(value) = serde_json::from_str::<Value>(data) else {
-            return Event::Skip;
+            return Vec::new();
         };
         if let Self::Responses = self {
-            return match value["type"].as_str().unwrap_or("") {
+            let event = match value["type"].as_str().unwrap_or("") {
                 "response.output_text.delta" => value["delta"]
                     .as_str()
-                    .map_or(Event::Skip, |text| Event::Text(text.to_string())),
-                "response.completed" => Event::Done,
-                "response.failed" => event_error(
+                    .map(|text| Event::Text(text.to_string())),
+                "response.output_item.done" => Some(Event::Item(value["item"].clone())),
+                "response.completed" => Some(Event::Done),
+                "response.failed" => Some(event_error(
                     value.pointer("/response/error/code"),
                     value.pointer("/response/error/message"),
                     "응답이 실패했습니다",
-                ),
-                "response.incomplete" => Event::Error {
+                )),
+                "response.incomplete" => Some(Event::Error {
                     code: None,
                     message: format!(
                         "응답이 끝나지 않았습니다 ({})",
@@ -2184,30 +2218,84 @@ impl Wire {
                             .and_then(Value::as_str)
                             .unwrap_or("이유 없음")
                     ),
-                },
-                "error" => event_error(
+                }),
+                "error" => Some(event_error(
                     value.get("code").or_else(|| value.pointer("/error/code")),
                     value
                         .get("message")
                         .or_else(|| value.pointer("/error/message")),
                     "알 수 없는 오류",
-                ),
-                _ => Event::Skip,
+                )),
+                _ => None,
             };
+            return event.into_iter().collect();
         }
         if let Some(error) = value.get("error").filter(|error| !error.is_null()) {
             let message = error.get("message").or(Some(error));
-            return event_error(error.get("code"), message, "알 수 없는 오류");
+            return vec![event_error(error.get("code"), message, "알 수 없는 오류")];
         }
-        let text = match self {
-            Self::OpenAi => value.pointer("/choices/0/delta/content"),
-            Self::Anthropic if value["type"] == "content_block_delta" => {
-                value.pointer("/delta/text")
-            }
-            Self::Anthropic | Self::Responses => None,
+        let text = |text: Option<&Value>| {
+            text.and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(|text| Event::Text(text.to_string()))
         };
-        text.and_then(Value::as_str)
-            .map_or(Event::Skip, |text| Event::Text(text.to_string()))
+        let index = |value: &Value, or: usize| {
+            value["index"]
+                .as_u64()
+                .and_then(|index| usize::try_from(index).ok())
+                .unwrap_or(or)
+        };
+        let name = |value: &Value| value.as_str().map(str::to_string);
+        match self {
+            Self::OpenAi => {
+                let delta = &value["choices"][0]["delta"];
+                let mut events: Vec<Event> = text(delta.get("content")).into_iter().collect();
+                for (position, call) in delta["tool_calls"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    events.push(Event::Call {
+                        index: index(call, position),
+                        id: name(&call["id"]),
+                        name: name(&call["function"]["name"]),
+                        args: call["function"]["arguments"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                        extra: call.get("extra_content").cloned(),
+                    });
+                }
+                events
+            }
+            Self::Anthropic => match value["type"].as_str().unwrap_or_default() {
+                "content_block_start" if value["content_block"]["type"] == "tool_use" => {
+                    vec![Event::Call {
+                        index: index(&value, 0),
+                        id: name(&value["content_block"]["id"]),
+                        name: name(&value["content_block"]["name"]),
+                        args: String::new(),
+                        extra: None,
+                    }]
+                }
+                "content_block_delta" if value["delta"]["type"] == "input_json_delta" => {
+                    vec![Event::Call {
+                        index: index(&value, 0),
+                        id: None,
+                        name: None,
+                        args: value["delta"]["partial_json"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string(),
+                        extra: None,
+                    }]
+                }
+                "content_block_delta" => text(value.pointer("/delta/text")).into_iter().collect(),
+                _ => Vec::new(),
+            },
+            Self::Responses => Vec::new(),
+        }
     }
 
     /// Whether only an explicit end marks the answer complete, so a stream
@@ -2343,60 +2431,6 @@ fn error_line(code: &str, message: impl Into<String>) -> Value {
     json!({ "error": ApiError::new(code, message) })
 }
 
-struct Relay {
-    feed: Feed,
-    /// Where usage the answer reports is kept.
-    ai: Arc<AiSettings>,
-    provider: Provider,
-    raw: String,
-    /// The provider said the answer is complete.
-    done: bool,
-    /// Length of the SQL last sent as partial.
-    shown: usize,
-    last: Instant,
-    /// When the request came, how long the schema took, and when the first
-    /// text arrived: what the page shows of where the time went.
-    started: Instant,
-    schema_ms: u64,
-    first_ms: Option<u64>,
-}
-
-impl Relay {
-    fn finish(&mut self) -> Value {
-        if self.feed.ends_explicitly() && !self.done {
-            return error_line("ai_network", "응답이 끝나기 전에 연결이 끊겼습니다");
-        }
-        if self.raw.is_empty() {
-            if let Some(text) = self.feed.whole() {
-                self.raw = text;
-            }
-        }
-        let mut done = done_line(&self.raw);
-        if let Some(answer) = done.get_mut("done") {
-            answer["timing"] = json!({
-                "schema_ms": self.schema_ms,
-                "first_ms": self.first_ms,
-                "total_ms": millis(self.started),
-            });
-        }
-        done
-    }
-}
-
-/// The last line of an answer: its SQL, or why there is none.
-fn done_line(raw: &str) -> Value {
-    let sql = clean_sql(raw);
-    if sql.is_empty() {
-        return error_line("ai_empty", "AI 제공자가 빈 답을 보냈습니다");
-    }
-    json!({ "done": { "sql": sql, "read_only": reads_only(sql) } })
-}
-
-/// A provider's error in the middle of its answer, as the page gets it.
-fn stream_error(code: Option<String>, message: &str) -> Value {
-    json!({ "error": stream_api_error(code, message) })
-}
-
 fn stream_api_error(code: Option<String>, message: &str) -> ApiError {
     match code.as_deref() {
         Some(USAGE_LIMIT) => ApiError::new("ai_usage_limit", "ChatGPT 사용 한도에 도달했습니다"),
@@ -2408,48 +2442,13 @@ fn stream_api_error(code: Option<String>, message: &str) -> ApiError {
     }
 }
 
-/// The next line of a provider's answer.
-async fn relay_next(mut relay: Box<Relay>) -> Option<(Bytes, Option<Step>)> {
-    loop {
-        let events = match relay.feed.next().await {
-            Err(error) => return Some((line(&json!({ "error": error })), None)),
-            Ok(None) => return Some((line(&relay.finish()), None)),
-            Ok(Some(events)) => events,
-        };
-        for event in events {
-            match event {
-                Event::Text(text) => {
-                    if relay.first_ms.is_none() {
-                        relay.first_ms = Some(millis(relay.started));
-                    }
-                    relay.raw.push_str(&text);
-                }
-                Event::Done => relay.done = true,
-                Event::Error { code, message } => {
-                    return Some((line(&stream_error(code, &message)), None));
-                }
-                Event::Limits(windows) => relay.ai.record_windows(relay.provider, windows).await,
-                Event::Skip => {}
-            }
-        }
-        if relay.last.elapsed() >= PARTIAL_INTERVAL {
-            let sql = clean_sql(&relay.raw);
-            if sql.len() != relay.shown {
-                let partial = line(&json!({ "partial": sql }));
-                relay.shown = sql.len();
-                relay.last = Instant::now();
-                return Some((partial, Some(Step::Relay(relay))));
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
     use crate::{ConnSlot, Registry};
+    use futures_util::StreamExt;
     use tablepeek_engine::Engine;
     use tablepeek_types::ColumnSchema;
 
@@ -2551,45 +2550,108 @@ mod tests {
     }
 
     #[test]
-    fn wire_events_read_text_and_errors_of_each_api() {
+    fn wire_events_read_text_tool_calls_and_errors_of_each_api() {
         let openai = r#"{"choices":[{"index":0,"delta":{"content":"SELECT"}}]}"#;
-        assert_eq!(Wire::OpenAi.event(openai), Event::Text("SELECT".into()));
+        assert_eq!(
+            Wire::OpenAi.event(openai),
+            vec![Event::Text("SELECT".into())]
+        );
         assert_eq!(
             Wire::OpenAi.event(r#"{"choices":[{"delta":{"role":"assistant"}}]}"#),
-            Event::Skip
+            vec![]
         );
-        assert_eq!(Wire::OpenAi.event("[DONE]"), Event::Skip);
-        let error = |code: Option<&str>, message: &str| Event::Error {
-            code: code.map(str::to_string),
-            message: message.into(),
+        assert_eq!(Wire::OpenAi.event("[DONE]"), vec![]);
+        let error = |code: Option<&str>, message: &str| {
+            vec![Event::Error {
+                code: code.map(str::to_string),
+                message: message.into(),
+            }]
         };
         assert_eq!(
             Wire::OpenAi.event(r#"{"error":{"message":"rate limited"}}"#),
             error(None, "rate limited")
         );
+        // Two calls begun in one chunk, Gemini's signature kept with its own.
+        let calls = r#"{"choices":[{"delta":{"tool_calls":[
+            {"index":0,"id":"c1","type":"function","function":{"name":"describe_tables","arguments":"{\"ta"},"extra_content":{"google":{"thought_signature":"sig"}}},
+            {"index":1,"id":"c2","type":"function","function":{"name":"check_sql","arguments":""}}]}}]}"#;
+        assert_eq!(
+            Wire::OpenAi.event(calls),
+            vec![
+                Event::Call {
+                    index: 0,
+                    id: Some("c1".into()),
+                    name: Some("describe_tables".into()),
+                    args: "{\"ta".into(),
+                    extra: Some(json!({ "google": { "thought_signature": "sig" } })),
+                },
+                Event::Call {
+                    index: 1,
+                    id: Some("c2".into()),
+                    name: Some("check_sql".into()),
+                    args: String::new(),
+                    extra: None,
+                },
+            ]
+        );
         let delta =
             r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" 1"}}"#;
-        assert_eq!(Wire::Anthropic.event(delta), Event::Text(" 1".into()));
-        assert_eq!(
-            Wire::Anthropic.event(r#"{"type":"message_stop"}"#),
-            Event::Skip
-        );
+        assert_eq!(Wire::Anthropic.event(delta), vec![Event::Text(" 1".into())]);
+        assert_eq!(Wire::Anthropic.event(r#"{"type":"message_stop"}"#), vec![]);
         assert_eq!(
             Wire::Anthropic.event(
                 r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#
             ),
             error(None, "Overloaded")
         );
-        // Responses: text, the end, and failures with their codes.
+        let start = r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"run_query","input":{}}}"#;
+        let piece = r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"sql\":"}}"#;
+        assert_eq!(
+            [Wire::Anthropic.event(start), Wire::Anthropic.event(piece)]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
+            vec![
+                Event::Call {
+                    index: 1,
+                    id: Some("toolu_1".into()),
+                    name: Some("run_query".into()),
+                    args: String::new(),
+                    extra: None,
+                },
+                Event::Call {
+                    index: 1,
+                    id: None,
+                    name: None,
+                    args: "{\"sql\":".into(),
+                    extra: None,
+                },
+            ]
+        );
+        // Responses: text, finished items, the end, and failures with their
+        // codes.
         let delta = r#"{"type":"response.output_text.delta","delta":"SEL"}"#;
-        assert_eq!(Wire::Responses.event(delta), Event::Text("SEL".into()));
+        assert_eq!(
+            Wire::Responses.event(delta),
+            vec![Event::Text("SEL".into())]
+        );
         assert_eq!(
             Wire::Responses.event(r#"{"type":"response.created","response":{"error":null}}"#),
-            Event::Skip
+            vec![]
+        );
+        let item = r#"{"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","name":"describe_tables","arguments":"{}"}}"#;
+        assert_eq!(
+            Wire::Responses.event(item),
+            vec![Event::Item(json!({
+                "type": "function_call",
+                "call_id": "call_1",
+                "name": "describe_tables",
+                "arguments": "{}",
+            }))]
         );
         assert_eq!(
             Wire::Responses.event(r#"{"type":"response.completed"}"#),
-            Event::Done
+            vec![Event::Done]
         );
         let failed = r#"{"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"limit"}}}"#;
         assert_eq!(
@@ -3200,6 +3262,481 @@ mod tests {
                 .await
                 .unwrap(),
         )
+    }
+
+    /// A stand-in provider at `path` answering its n-th request with
+    /// `replies[n]` (server-sent events), keeping the request bodies.
+    async fn fake_turns(
+        path: &'static str,
+        replies: Vec<String>,
+    ) -> (String, Arc<Mutex<Vec<Value>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let kept = seen.clone();
+        let replies = Arc::new(replies);
+        let handler = move |Json(body): Json<Value>| {
+            let kept = kept.clone();
+            let replies = replies.clone();
+            async move {
+                let turn = {
+                    let mut kept = kept.lock().unwrap();
+                    kept.push(body);
+                    kept.len() - 1
+                };
+                replies.get(turn).cloned().unwrap_or_default()
+            }
+        };
+        let app = Router::new().route(path, post(handler));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}{path}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        (url, seen)
+    }
+
+    /// Server-sent events, one `data:` line each.
+    fn sse(events: &[Value]) -> String {
+        events
+            .iter()
+            .map(|event| format!("data: {event}\n\n"))
+            .collect()
+    }
+
+    async fn asking(state: &AppState, api: Api, prompt: &str, data: bool) -> Ask {
+        Ask {
+            ai: state.ai.clone(),
+            slot: state.registry.lock().await.get("main").unwrap(),
+            label: "SQLite".into(),
+            family: "sqlite".into(),
+            context: None,
+            prompt: prompt.into(),
+            call: Call {
+                api,
+                model: "m".into(),
+                key: Some("k".into()),
+                effort: None,
+            },
+            provider: Provider::Openai,
+            data,
+            base: None,
+            token: state.token.clone(),
+            started: Instant::now(),
+        }
+    }
+
+    fn chat_text(text: &str) -> String {
+        format!(
+            "{}data: [DONE]\n\n",
+            sse(&[json!({ "choices": [{ "delta": { "content": text } }] })])
+        )
+    }
+
+    #[tokio::test]
+    async fn the_model_looks_at_tables_and_values_and_a_failing_answer_gets_one_more_try() {
+        let (state, dir) = state("agent-chat");
+        let call = |index: usize, id: &str, name: &str, args: Value| {
+            json!({ "choices": [{ "delta": { "tool_calls": [{
+                "index": index, "id": id, "type": "function",
+                "function": { "name": name, "arguments": args.to_string() },
+            }] } }] })
+        };
+        let looking = format!(
+            "{}data: [DONE]\n\n",
+            sse(&[
+                // Talk before the calls is not the answer.
+                json!({ "choices": [{ "delta": { "content": "Let me look." } }] }),
+                call(0, "c1", "describe_tables", json!({ "tables": ["demo"] })),
+                call(
+                    1,
+                    "c2",
+                    "run_query",
+                    json!({ "sql": "SELECT DISTINCT name FROM demo LIMIT 3" })
+                ),
+            ])
+        );
+        let (url, seen) = fake_turns(
+            "/v1/chat/completions",
+            vec![
+                looking,
+                chat_text("-- 이름\nSELECT nope FROM demo;"),
+                chat_text("-- 이름 세 개\nSELECT name FROM demo LIMIT 3;"),
+            ],
+        )
+        .await;
+        let ask = asking(&state, Api::Chat(url), "이름 세 개", true).await;
+        let lines = body_lines(answer(ask)).await;
+
+        let statuses: Vec<&Value> = lines
+            .iter()
+            .filter(|line| line["status"] == "tool")
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                &json!({ "status": "tool", "tool": "describe_tables", "detail": "demo" }),
+                &json!({ "status": "tool", "tool": "run_query", "detail": "SELECT DISTINCT name FROM demo LIMIT 3" }),
+                &json!({ "status": "tool", "tool": "check_sql", "detail": "SELECT nope FROM demo;" }),
+            ]
+        );
+        assert!(
+            lines.iter().all(|line| line["partial"] != "Let me look."),
+            "{lines:?}"
+        );
+        let done = &lines.last().unwrap()["done"];
+        assert_eq!(done["sql"], "-- 이름 세 개\nSELECT name FROM demo LIMIT 3;");
+        assert_eq!(done["check"], json!({ "ok": true }));
+        assert_eq!(done["timing"]["steps"], 3);
+
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        let offered: Vec<&str> = seen[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["function"]["name"].as_str())
+            .collect();
+        assert_eq!(offered, ["describe_tables", "check_sql", "run_query"]);
+        // The calls go back with their answers: the table's columns, the
+        // values read.
+        let second = seen[1]["messages"].as_array().unwrap();
+        let reply = &second[2];
+        assert_eq!(reply["role"], "assistant");
+        assert_eq!(reply["tool_calls"][0]["id"], "c1");
+        assert_eq!(reply["tool_calls"][1]["function"]["name"], "run_query");
+        let described = second[3]["content"].as_str().unwrap();
+        assert_eq!(second[3]["tool_call_id"], "c1");
+        assert!(described.starts_with("## demo"), "{described}");
+        assert!(described.contains("  id INTEGER PK\n"), "{described}");
+        let values = second[4]["content"].as_str().unwrap();
+        assert_eq!(second[4]["tool_call_id"], "c2");
+        assert!(values.starts_with("name\n"), "{values}");
+        // The database's refusal goes back for the one more try.
+        let last = seen[2]["messages"].as_array().unwrap().last().unwrap();
+        let told = last["content"].as_str().unwrap();
+        assert!(
+            told.contains("failed on the database") && told.contains("nope"),
+            "{told}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_responses_api_gets_its_items_back_and_no_rows_without_leave() {
+        let (state, dir) = state("agent-responses");
+        let item = |item: Value| json!({ "type": "response.output_item.done", "item": item });
+        let completed = json!({ "type": "response.completed" });
+        let looking = sse(&[
+            item(
+                json!({ "type": "reasoning", "id": "rs_1", "summary": [], "encrypted_content": "enc" }),
+            ),
+            item(
+                json!({ "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "describe_tables", "arguments": "{\"tables\":[\"DEMO\"]}", "status": "completed" }),
+            ),
+            completed.clone(),
+        ]);
+        let answering = sse(&[
+            json!({ "type": "response.output_text.delta", "delta": "-- 개수\nSELECT count(*) FROM demo;" }),
+            completed,
+        ]);
+        let (url, seen) = fake_turns("/v1/responses", vec![looking, answering]).await;
+        let ask = asking(&state, Api::Responses(url), "몇 명", false).await;
+        let lines = body_lines(answer(ask)).await;
+        let done = &lines.last().unwrap()["done"];
+        assert_eq!(done["sql"], "-- 개수\nSELECT count(*) FROM demo;");
+        assert_eq!(done["check"], json!({ "ok": true }));
+
+        let seen = seen.lock().unwrap();
+        let offered: Vec<&str> = seen[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(offered, ["describe_tables", "check_sql"]);
+        assert_eq!(seen[0]["include"], json!(["reasoning.encrypted_content"]));
+        let input = seen[1]["input"].as_array().unwrap();
+        assert_eq!(
+            input[1],
+            json!({ "type": "reasoning", "summary": [], "encrypted_content": "enc" })
+        );
+        assert_eq!(
+            input[2],
+            json!({ "type": "function_call", "call_id": "call_1", "name": "describe_tables", "arguments": "{\"tables\":[\"DEMO\"]}" })
+        );
+        assert_eq!(input[3]["type"], "function_call_output");
+        assert_eq!(input[3]["call_id"], "call_1");
+        // Named in another case, found as the schema lists it.
+        assert!(
+            input[3]["output"].as_str().unwrap().starts_with("## demo"),
+            "{}",
+            input[3]["output"]
+        );
+        // The prompt says what it can't see.
+        assert!(seen[0]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("You can't see rows"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn anthropic_turns_carry_tool_use_and_its_results() {
+        let mut talk = agent::Talk::new(Wire::Anthropic, "system".into(), "user".into());
+        let mut round = agent::Round::default();
+        for event in [
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"describe_tables","input":{}}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"tables\":"}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"[\"demo\"]}"}}"#,
+        ] {
+            for event in Wire::Anthropic.event(event) {
+                round.add(event);
+            }
+        }
+        let calls = round.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].args, json!({ "tables": ["demo"] }));
+        talk.reply(&round);
+        talk.results(vec![("toolu_1".into(), "## demo".into())]);
+        let call = Call {
+            api: Api::Anthropic,
+            model: "claude".into(),
+            key: None,
+            effort: None,
+        };
+        let body = talk.body(&call, &[], false);
+        assert_eq!(
+            body["messages"],
+            json!([
+                { "role": "user", "content": "user" },
+                { "role": "assistant", "content": [
+                    { "type": "tool_use", "id": "toolu_1", "name": "describe_tables", "input": { "tables": ["demo"] } },
+                ] },
+                { "role": "user", "content": [
+                    { "type": "tool_result", "tool_use_id": "toolu_1", "content": "## demo" },
+                ] },
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn tools_read_only_outside_the_users_transaction() {
+        let (state, dir) = state("agent-tools");
+        let slot = state.registry.lock().await.get("main").unwrap();
+        let schema = state.ai.schema(&slot, "sqlite").await.unwrap();
+        assert!(
+            schema.version.as_deref().unwrap().starts_with("SQLite 3."),
+            "{:?}",
+            schema.version
+        );
+        let tools = |data: bool| {
+            agent::Tools::new(
+                slot.clone(),
+                "sqlite".into(),
+                data,
+                schema.tables.clone(),
+                schema.relations.clone(),
+            )
+        };
+        let sql = |sql: &str| json!({ "sql": sql });
+        let reading = tools(true);
+        let rows = reading
+            .call("run_query", &sql("SELECT name FROM demo ORDER BY id"))
+            .await;
+        assert!(
+            rows.starts_with("name\n") && rows.lines().count() == 4,
+            "{rows}"
+        );
+        for refused in [
+            "UPDATE demo SET name = 'x'",
+            "SELECT * FROM demo FOR UPDATE",
+            "EXPLAIN ANALYZE SELECT 1",
+        ] {
+            let answer = reading.call("run_query", &sql(refused)).await;
+            assert!(answer.starts_with("Not run"), "{refused}: {answer}");
+        }
+        assert_eq!(
+            reading.call("run_query", &sql("SELECT 1; SELECT 2")).await,
+            "One statement at a time."
+        );
+        let rejected = reading
+            .call("check_sql", &sql("SELECT nope FROM demo"))
+            .await;
+        assert!(
+            rejected.starts_with("The database rejected it:"),
+            "{rejected}"
+        );
+        assert_eq!(
+            reading
+                .call("describe_tables", &json!({ "tables": ["demos"] }))
+                .await,
+            "demos: no such table. Tables like it: demo\n"
+        );
+        // Without the user's leave there is no reading rows.
+        assert_eq!(
+            tools(false).call("run_query", &sql("SELECT 1")).await,
+            "There is no tool named run_query."
+        );
+        // Inside the user's transaction nothing runs, and nothing is checked.
+        slot.engine.begin_tx().await.unwrap();
+        let busy = reading.call("check_sql", &sql("SELECT 1")).await;
+        assert!(
+            busy.starts_with("Not run: the user has a transaction open"),
+            "{busy}"
+        );
+        assert_eq!(reading.check("SELECT name FROM demo").await, None);
+        slot.engine.rollback_tx().await.unwrap();
+        assert_eq!(
+            reading.check("-- x\nSELECT name FROM demo;").await,
+            Some(Ok(()))
+        );
+        // A statement EXPLAIN doesn't take is left unchecked.
+        assert_eq!(reading.check("CREATE TABLE t(a)").await, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_cli_reaches_its_tools_over_mcp_only_while_it_runs() {
+        let (state, dir) = state("agent-mcp");
+        let slot = state.registry.lock().await.get("main").unwrap();
+        let schema = state.ai.schema(&slot, "sqlite").await.unwrap();
+        let tools = Arc::new(agent::Tools::new(
+            slot,
+            "sqlite".into(),
+            false,
+            schema.tables,
+            schema.relations,
+        ));
+        let lease = state.ai.clone().lend(tools);
+        let rpc = |nonce: String, headers: HeaderMap, message: Value| {
+            let state = state.clone();
+            async move {
+                let response =
+                    agent::mcp(State(state), headers, AxumPath(nonce), Json(message)).await;
+                let status = response.status();
+                let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                (
+                    status,
+                    serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null),
+                )
+            }
+        };
+        let message = |id: u64, method: &str, params: Value| json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+        let (_, init) = rpc(
+            lease.nonce.clone(),
+            headers(),
+            message(0, "initialize", json!({ "protocolVersion": "2025-06-18" })),
+        )
+        .await;
+        assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
+        let (status, _) = rpc(
+            lease.nonce.clone(),
+            headers(),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let (_, listed) = rpc(
+            lease.nonce.clone(),
+            headers(),
+            message(1, "tools/list", json!({})),
+        )
+        .await;
+        let names: Vec<&str> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|tool| tool["name"].as_str())
+            .collect();
+        assert_eq!(names, ["describe_tables", "check_sql"]);
+        let (_, called) = rpc(
+            lease.nonce.clone(),
+            headers(),
+            message(
+                2,
+                "tools/call",
+                json!({ "name": "describe_tables", "arguments": { "tables": ["demo"] } }),
+            ),
+        )
+        .await;
+        assert!(called["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("## demo"));
+        let (status, _) = rpc(
+            lease.nonce.clone(),
+            HeaderMap::new(),
+            message(3, "ping", json!({})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let nonce = lease.nonce.clone();
+        drop(lease);
+        let (status, _) = rpc(nonce, headers(), message(4, "ping", json!({}))).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_gets_the_tools_and_its_last_message_is_the_answer() {
+        let (state, dir) = state("agent-codex");
+        let dir_text = dir.display();
+        let codex = fake_cli(
+            &dir,
+            "codex",
+            &format!(
+                "case \"$1\" in --version) echo 'codex-cli 0.1.0'; exit 0;; login) echo 'Logged in using ChatGPT' >&2; exit 0;; app-server) exit 1;; esac\n\
+                 printf '%s\\n' \"$@\" > '{dir_text}/codex-args'\n\
+                 printf '%s' \"$TABLEPEEK_AI_TOKEN\" > '{dir_text}/codex-token'\n\
+                 cat > /dev/null\n\
+                 printf '%s\\n' '{{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":\"Looking at the tables.\"}}}}'\n\
+                 printf '%s\\n' '{{\"type\":\"item.started\",\"item\":{{\"type\":\"mcp_tool_call\",\"server\":\"tablepeek\",\"tool\":\"describe_tables\",\"arguments\":{{\"tables\":[\"demo\"]}}}}}}'\n\
+                 printf '%s\\n' '{{\"type\":\"item.completed\",\"item\":{{\"type\":\"agent_message\",\"text\":\"-- 전부\\nSELECT * FROM demo;\"}}}}'\n\
+                 echo '{{\"type\":\"turn.completed\"}}'"
+            ),
+        );
+        state.ai.use_cli(Cli::Codex, codex);
+        let _ = configure(
+            State(state.clone()),
+            headers(),
+            patch(json!({ "enabled": true, "provider": "codex", "model": "gpt-6.1-terra" })),
+        )
+        .await
+        .unwrap();
+        let mut page = headers();
+        page.insert(header::HOST, "127.0.0.1:1".parse().unwrap());
+        let lines = body_lines(
+            generate(State(state.clone()), page, ask("전부"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert!(
+            lines.contains(
+                &json!({ "status": "tool", "tool": "describe_tables", "detail": "demo" })
+            ),
+            "{lines:?}"
+        );
+        let done = &lines.last().unwrap()["done"];
+        assert_eq!(done["sql"], "-- 전부\nSELECT * FROM demo;");
+        assert_eq!(done["timing"]["steps"], 1);
+        let args = std::fs::read_to_string(dir.join("codex-args")).unwrap();
+        let nonce = args
+            .lines()
+            .find_map(|arg| {
+                arg.strip_prefix("mcp_servers.tablepeek.url=\"http://127.0.0.1:1/api/ai/mcp/")
+            })
+            .unwrap_or_else(|| panic!("{args}"));
+        assert_eq!(nonce.len(), 33, "{nonce}");
+        // The token by environment, never in the arguments.
+        assert!(!args.contains("test-token"), "{args}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("codex-token")).unwrap(),
+            "test-token"
+        );
+        // The run's tools are gone with it.
+        assert!(lock(&state.ai.lent).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     async fn usage_for(state: &AppState, provider: &str) -> ApiResult<Value> {

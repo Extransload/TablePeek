@@ -109,7 +109,7 @@ export function AiSettings() {
       <SettingsGroup
         title="AI로 SQL 작성"
         hint={t(
-          "스키마(테이블·열 이름과 타입·키)와 요청, 선택한 SQL(제안을 켜면 커서 앞뒤의 SQL)만 제공자에게 보내고 행 데이터는 보내지 않습니다.",
+          "스키마(테이블·열 이름과 타입·키)와 요청, 선택한 SQL(제안을 켜면 커서 앞뒤의 SQL)을 제공자에게 보내고, 행 데이터는 아래 스위치를 켰을 때만 보냅니다.",
         )}
       >
         <SettingRow
@@ -134,6 +134,22 @@ export function AiSettings() {
           wide
         >
           <AiModelPicker status={status} where="settings" />
+        </SettingRow>
+        <SettingRow
+          label="AI가 표의 값을 보게 하기"
+          hint={t(
+            "켜면 AI가 쓰기 전에 읽기 전용 쿼리(한 번에 20행까지)로 실제 값과 JSON 구조를 확인하고, 그 결과가 AI 제공자에게 전송됩니다. 끄면 표·칸 이름, 인덱스, 실행 계획만 봅니다.",
+          )}
+          keywords={`${KEYWORDS} data values rows sample query json 값 데이터`}
+          changed={status?.data === true}
+          onReset={() => void save({ data: false })}
+        >
+          <Switch
+            label={t("AI가 표의 값을 보게 하기")}
+            checked={status?.data ?? false}
+            disabled={!ready || busy}
+            onChange={(data) => void save({ data })}
+          />
         </SettingRow>
         <SettingRow
           label="입력하는 동안 제안"
