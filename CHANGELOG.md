@@ -4,14 +4,18 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
-### Changed
+## [0.21.0] - 2026-12-11
 
-- **Write SQL with AI looks at the database before it answers.** The model no longer writes from the table list alone: it reads the tables it will use and those linking them (columns, keys, enum values, indexes, foreign keys both ways, row counts), checks its SQL with `EXPLAIN` (never `EXPLAIN ANALYZE`) and fixes what the database reports. The box shows each lookup as it happens, and the finished answer says whether the database took it. Statements it runs show in the console log, stop when you run your own, and never run inside a transaction you opened.
+Write SQL with AI looks at your tables, and with your leave their values, before it answers, and checks its SQL on the database.
 
 ### Added
 
 - **Let the AI look at values.** A new switch in Settings › AI, off by default, lets the model run read-only queries of 20 rows at most before it writes, to see how a status is stored or what a JSON column holds. Their results go to the AI provider; with the switch off, no row data does. On a ten-table test shop, eight Korean requests that hinge on stored values (`kakaopay`, `captured`, a JSON flag) came back right 16 times out of 16 with it on, against 4 of 8 before; answers through the Codex CLI take about 18 s instead of 8.
 - **The Codex CLI gets the same lookups**, over MCP at TablePeek's own address for the one run.
+
+### Changed
+
+- **Write SQL with AI looks at the database before it answers.** The model no longer writes from the table list alone: it reads the tables it will use and those linking them (columns, keys, enum values, indexes, foreign keys both ways, row counts), checks its SQL with `EXPLAIN` (never `EXPLAIN ANALYZE`) and fixes what the database reports. The box shows each lookup as it happens, and the finished answer says whether the database took it. Statements it runs show in the console log, stop when you run your own, and never run inside a transaction you opened.
 
 ## [0.20.0] - 2026-12-10
 
@@ -448,7 +452,8 @@ The first versioned release of TablePeek: a local-first database client with a R
 - **Releases.** Prebuilt archives for macOS (Apple silicon and Intel), Linux (x86_64 and aarch64), and Windows (x86_64) on GitHub Releases with `SHA256SUMS`, beside source builds.
 - **Version and updates.** `tablepeek --version` and `GET /api/version` report the version, commit, build kind (release or source), and target. An in-app notice says when a newer stable release is out, with a link to its notes, update steps for release and source installs, and "skip this version". GitHub Releases is checked at most once a day and nothing is shown when offline. Turn the check off under Settings > General or with `TABLEPEEK_NO_UPDATE_CHECK=1`; `TABLEPEEK_UPDATE_URL` points it at another endpoint.
 
-[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/Extransload/TablePeek/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/Extransload/TablePeek/compare/v0.19.6...v0.20.0
 [0.19.6]: https://github.com/Extransload/TablePeek/compare/v0.19.5...v0.19.6
 [0.19.5]: https://github.com/Extransload/TablePeek/compare/v0.19.4...v0.19.5
