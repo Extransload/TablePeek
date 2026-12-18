@@ -50,6 +50,30 @@ pub(crate) fn ensure_crypto_provider() {
     });
 }
 
+/// The machine's trusted root certificates, for TLS without a CA file.
+/// Android keeps its store where no Linux distribution does, so
+/// rustls-native-certs finds nothing there; it is read straight from the
+/// Conscrypt module (Android 14 on) or the older system folder.
+pub(crate) fn system_roots() -> Vec<rustls::pki_types::CertificateDer<'static>> {
+    #[cfg(target_os = "android")]
+    {
+        [
+            "/apex/com.android.conscrypt/cacerts",
+            "/system/etc/security/cacerts",
+        ]
+        .into_iter()
+        .map(|dir| {
+            rustls_native_certs::load_certs_from_paths(None, Some(std::path::Path::new(dir))).certs
+        })
+        .find(|certs| !certs.is_empty())
+        .unwrap_or_default()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        rustls_native_certs::load_native_certs().certs
+    }
+}
+
 /// Errors carry the engine they came from; a database's own errors all
 /// share one form, `Driver`, whatever the engine.
 #[derive(Debug, thiserror::Error)]

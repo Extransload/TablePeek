@@ -2065,9 +2065,18 @@ async function completeSql(conn: string | null, before: string, after: string, s
   return typeof body.completion === "string" ? body.completion : "";
 }
 
+// Whether the server's machine can keep passwords in a keychain (not on
+// Android); read with the engines, before the first render.
+let keychain = true;
+
+function hasKeychain(): boolean {
+  return keychain;
+}
+
 // Every engine the server can connect to, as it describes them.
 async function listEngines(): Promise<EngineDescriptor[]> {
-  const body = await api<{ engines: EngineDescriptor[] }>("/api/engines");
+  const body = await api<{ engines: EngineDescriptor[]; keychain: boolean }>("/api/engines");
+  keychain = body.keychain;
   return body.engines;
 }
 
@@ -3049,6 +3058,7 @@ export const store = {
   warmSocket,
   connect,
   listEngines,
+  hasKeychain,
   connectSaved,
   cancelOidcLogin,
   listConns,

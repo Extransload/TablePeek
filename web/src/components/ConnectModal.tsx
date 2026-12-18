@@ -124,8 +124,8 @@ const EMPTY_FORM: Omit<ConnectForm, "driver" | "values"> = {
   color: "",
   group: "",
   tags: "",
-  // New profiles keep their passwords in the OS keychain unless told otherwise.
-  persistPassword: true,
+  // Set per new form: the keychain unless the machine has none.
+  persistPassword: false,
   sshEnabled: false,
   sshHost: "",
   sshPort: "22",
@@ -141,7 +141,13 @@ const EMPTY_FORM: Omit<ConnectForm, "driver" | "values"> = {
 };
 
 function newForm(engine: Engine | undefined, driver: string): ConnectForm {
-  return { ...EMPTY_FORM, driver: engine?.id ?? driver, values: engine ? defaultValues(engine) : {} };
+  // New profiles keep their passwords in the OS keychain unless told otherwise.
+  return {
+    ...EMPTY_FORM,
+    persistPassword: store.hasKeychain(),
+    driver: engine?.id ?? driver,
+    values: engine ? defaultValues(engine) : {},
+  };
 }
 
 function formFromSaved(saved: SavedConnection): ConnectForm {
@@ -1022,7 +1028,7 @@ export function ConnectModal({
                   {showPassword ? <EyeOffIcon size={11} /> : <EyeIcon size={11} />}
                 </button>
               </div>
-              {own ? (
+              {own && store.hasKeychain() ? (
                 <Select
                   className="cm-store"
                   value={form.persistPassword ? "keychain" : "none"}

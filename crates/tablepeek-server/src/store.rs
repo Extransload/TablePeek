@@ -709,8 +709,18 @@ pub fn connection_account(id: &str, kind: &str) -> String {
     format!("conn:{id}:{kind}")
 }
 
+/// Whether this machine has a keychain to keep passwords in. The keyring
+/// crate reaches none on Android: there it falls back to a store that
+/// forgets every password, so saving one would only seem to work.
+pub const KEYCHAIN: bool = !cfg!(target_os = "android");
+
+pub const NO_KEYCHAIN: &str = "이 기기에는 비밀번호를 저장할 키체인이 없습니다. 매번 입력하세요";
+
 #[cfg(not(target_os = "macos"))]
 fn keyring_entry_for(service: &str, account: &str) -> Result<keyring::Entry, String> {
+    if !KEYCHAIN {
+        return Err(NO_KEYCHAIN.into());
+    }
     keyring::Entry::new(service, account).map_err(|err| format!("키체인을 열 수 없습니다: {err}"))
 }
 

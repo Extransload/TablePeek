@@ -1924,6 +1924,10 @@ async fn save_connection(
             &req.connect.config,
             req.connect.ssh.is_some() || req.connect.http_tunnel.is_some(),
         );
+    // Without a keychain the profile would claim passwords it can't have.
+    if persist_password && !store::KEYCHAIN {
+        return Err(keyring_error(store::NO_KEYCHAIN.into()));
+    }
     let ssh_account = store::connection_account(id, "ssh");
     let http_account = store::connection_account(id, "http");
     let fresh = previous.is_none();

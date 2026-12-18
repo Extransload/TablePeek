@@ -922,14 +922,14 @@ fn tls_config(
                 }
             }
             None => {
-                let native = rustls_native_certs::load_native_certs();
-                if native.certs.is_empty() {
+                let native = crate::system_roots();
+                if native.is_empty() {
                     return Err(bad(
                         "시스템 루트 인증서를 불러오지 못했습니다. CA 인증서 경로를 지정하세요"
                             .into(),
                     ));
                 }
-                for cert in native.certs {
+                for cert in native {
                     let _ = roots.add(cert);
                 }
             }
