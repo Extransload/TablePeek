@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/tablepeek",
+    "crates/tablepeek-android",
     "crates/tablepeek-desktop",
     "crates/tablepeek-engine",
     "crates/tablepeek-server",

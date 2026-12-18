@@ -28,7 +28,7 @@ flowchart LR
   ENGINE --> DOCS[("MongoDB · Elasticsearch · OpenSearch")]
 ```
 
-The server owns the loopback listener, authentication, WebSocket streaming, SSH tunnels, connection profiles, UI state, and embedded web assets. The engine owns drivers, sessions, query execution, cancellation, Arrow serialization, and row operations. `tablepeek serve` runs the server and opens a browser tab. The desktop app (`crates/tablepeek-desktop`, Tauri 2) runs the same server inside the app and shows the page in a native window.
+The server owns the loopback listener, authentication, WebSocket streaming, SSH tunnels, connection profiles, UI state, and embedded web assets. The engine owns drivers, sessions, query execution, cancellation, Arrow serialization, and row operations. `tablepeek serve` runs the server and opens a browser tab. The desktop app (`crates/tablepeek-desktop`, Tauri 2) runs the same server inside the app and shows the page in a native window. The Android app (`crates/tablepeek-android`, Tauri 2, experimental) does the same on Android.
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) for the full design and protocol notes.
 
@@ -142,6 +142,26 @@ cargo test
 
 `npm test` runs the web unit tests with [Vitest](https://vitest.dev/) in Node, with no browser and no server. They cover the modules that need no page: CSV and JSON import parsing, SQL statement splitting and completion, safe-mode statement review, filter and paging SQL, DDL and import statements per dialect, EXPLAIN plan parsing, chart and pivot sums, copy formats, connection URLs, and the JSON viewer's index. Each test file sits beside its module as `*.test.ts`; `tsc` checks them with the rest of `src`, and the build leaves them out of the bundle. Use `npx vitest` in `web/` to rerun them as files change, or `npx vitest run src/sqlSplit.test.ts` for one file.
 
+## Android app (experimental)
+
+`crates/tablepeek-android` starts the server inside an Android app and shows the page in the app's window, keeping its settings in the app's data folder. It isn't released yet. To build it you need JDK 17, the Android SDK (platform and build tools), the Android NDK, the Tauri CLI and the Rust target:
+
+```sh
+brew install openjdk@17
+brew install --cask android-commandlinetools android-ndk
+sdkmanager "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+cargo install tauri-cli --version "^2" --locked
+rustup target add aarch64-linux-android
+
+export JAVA_HOME=/opt/homebrew/opt/openjdk@17
+export ANDROID_HOME=/opt/homebrew/share/android-commandlinetools
+export NDK_HOME=/opt/homebrew/share/android-ndk
+cd crates/tablepeek-android
+cargo tauri android build --apk --target aarch64
+```
+
+The APK comes out unsigned under `gen/android/app/build/outputs/apk/`; sign it with `apksigner` from the build tools before `adb install`. Updates install only over an APK signed with the same key. The app can't save passwords (Android has no keychain the server reaches, so the connection form asks for them each time), and Android may pause it in the background.
+
 ## Test databases
 
 `testdb/compose.yml` runs throwaway PostgreSQL, MySQL, CockroachDB, SQL Server, and MongoDB servers in Docker, seeded with the rows the engine's live tests read. Start every engine, or only the ones `ENGINE` names:
@@ -191,6 +211,7 @@ Beside the test rows, each server holds a sample shop to explore: the `shop` sch
 |---|---|
 | `crates/tablepeek` | CLI entry point and `serve` / `mcp` subcommands |
 | `crates/tablepeek-desktop` | Desktop app for macOS and Windows (Tauri 2) around the same server |
+| `crates/tablepeek-android` | Experimental Android app (Tauri 2) around the same server; `gen/android` is its Android Studio project |
 | `crates/tablepeek-server` | axum server, auth, static assets, WebSocket, SSH tunnels, UI state |
 | `crates/tablepeek-engine` | Drivers, sessions, query execution, Arrow IPC, row operations |
 | `crates/tablepeek-types` | Shared request, result, and connection types |

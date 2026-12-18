@@ -1775,7 +1775,9 @@ async fn engines_route(
         .iter()
         .map(|factory| factory.descriptor())
         .collect();
-    Ok(Json(json!({ "engines": engines })))
+    Ok(Json(
+        json!({ "engines": engines, "keychain": store::KEYCHAIN }),
+    ))
 }
 
 async fn connections_list(

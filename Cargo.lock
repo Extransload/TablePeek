@@ -7254,6 +7254,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "tablepeek-android"
+version = "0.21.0"
+dependencies = [
+ "tablepeek-server",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-opener",
+]
+
+[[package]]
 name = "tablepeek-desktop"
 version = "0.21.0"
 dependencies = [
