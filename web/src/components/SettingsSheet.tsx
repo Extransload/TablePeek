@@ -16,7 +16,7 @@ import { type TableSlot } from "../termTheme";
 import { importTernFile, loadTernThemes, removeTernFile } from "../ternThemes";
 import { fontGroups, fontListLabel, SYSTEM_CODE_FONT, SYSTEM_UI_FONT, type InstalledFont } from "../fonts";
 import { store } from "../store";
-import { setSettingsDock } from "../dock";
+import { setSettingsDock, useNarrowWindow } from "../dock";
 import {
   BACKGROUND_ACCEPT,
   BACKGROUND_BLUR_MAX,
@@ -1574,10 +1574,12 @@ export function SettingsSheet({ settings, page: requestedPage, onChange, onLock,
   const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
   const sheetWidth = clampSheet(width ?? SHEET_DEFAULT);
   // Docked, not floating: the app gives up the sheet's width and keeps
-  // working beside it, its overlays kept left of the sheet (dock.ts).
+  // working beside it, its overlays kept left of the sheet (dock.ts). A
+  // window too narrow for both (a phone) gets the sheet over all of it.
+  const covering = useNarrowWindow();
   useLayoutEffect(() => {
-    setSettingsDock(sheetWidth);
-  }, [sheetWidth]);
+    setSettingsDock(covering ? null : sheetWidth);
+  }, [covering, sheetWidth]);
   useLayoutEffect(() => () => setSettingsDock(null), []);
   // Pages whose name is searched for: offered first, ⏎ opens one.
   const pageHits = terms.length === 0 ? [] : PAGES.filter((item) => {
@@ -1596,30 +1598,32 @@ export function SettingsSheet({ settings, page: requestedPage, onChange, onLock,
     <>
       <div
         ref={sheetRef}
-        className="settings-sheet"
+        className={covering ? "settings-sheet covering" : "settings-sheet"}
         role="dialog"
         aria-label={t("설정")}
         tabIndex={-1}
-        style={{ width: sheetWidth }}
+        style={covering ? undefined : { width: sheetWidth }}
         onKeyDownCapture={onSheetKeyDownCapture}
         onKeyDown={onSheetKeyDown}
         onFocus={onSheetFocus}
       >
-        <div
-          ref={edgeRef}
-          className="settings-sheet-edge"
-          role="separator"
-          aria-orientation="vertical"
-          aria-label={t("설정 너비")}
-          aria-valuenow={sheetWidth}
-          aria-valuemin={SHEET_MIN}
-          aria-valuemax={SHEET_MAX}
-          tabIndex={0}
-          title={t("끌어서 너비 조절 · 두 번 누르면 원래대로")}
-          onPointerDown={(event) => dragPanelEdge(event, sheetRef.current, -1, clampSheet, setWidth, saveWidth)}
-          onDoubleClick={() => saveWidth(null)}
-          onKeyDown={(event) => keyPanelEdge(event, sheetRef.current, -1, clampSheet, saveWidth)}
-        />
+        {covering ? null : (
+          <div
+            ref={edgeRef}
+            className="settings-sheet-edge"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t("설정 너비")}
+            aria-valuenow={sheetWidth}
+            aria-valuemin={SHEET_MIN}
+            aria-valuemax={SHEET_MAX}
+            tabIndex={0}
+            title={t("끌어서 너비 조절 · 두 번 누르면 원래대로")}
+            onPointerDown={(event) => dragPanelEdge(event, sheetRef.current, -1, clampSheet, setWidth, saveWidth)}
+            onDoubleClick={() => saveWidth(null)}
+            onKeyDown={(event) => keyPanelEdge(event, sheetRef.current, -1, clampSheet, saveWidth)}
+          />
+        )}
         <header className="settings-sheet-head">
           <span className="settings-sheet-title">{t("설정")}</span>
           <button

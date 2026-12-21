@@ -43,11 +43,21 @@ body,
 }
 
 /* A phone app draws under the system's status and navigation bars
-   (viewport-fit=cover); the page keeps clear of them while its background
-   fills in behind. Zero on a desktop window or a browser tab. */
-#root {
-  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
-    env(safe-area-inset-left);
+   (viewport-fit=cover); the page and whatever it places at the window's
+   edges keep clear of them while backgrounds fill in behind. Zero on a
+   desktop window or a browser tab. */
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+}
+
+#root,
+.modal-backdrop,
+.lock-screen,
+.launch-intro {
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
 }
 
 /* Text sizes are written in px at the default font size (12px) and scaled
@@ -1815,7 +1825,7 @@ select {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding-top: 12vh;
+  padding-top: calc(var(--safe-top) + 12vh);
 }
 
 .palette {
@@ -4144,7 +4154,7 @@ input[type="color"]::-webkit-color-swatch {
 .file-pick-pending {
   --loading-delay: 0ms;
   position: fixed;
-  top: 14px;
+  top: calc(var(--safe-top) + 14px);
   left: calc(50% - var(--settings-dock, 0px) / 2);
   z-index: 80;
   display: inline-flex;
@@ -4919,10 +4929,20 @@ html.settings-docked :is(.modal-backdrop, .palette-backdrop) > * {
   display: flex;
   flex-direction: column;
   max-width: calc(100vw - 240px);
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) 0;
   border-left: 1px solid var(--line-soft);
   background: var(--panel);
   outline: none;
   animation: tablepeek-sheet-in var(--motion-spring) var(--ease-spring) backwards;
+}
+
+/* On a window too narrow to dock it beside the app (a phone), the sheet
+   covers the whole window (SettingsSheet, useNarrowWindow). */
+.settings-sheet.covering {
+  left: 0;
+  max-width: none;
+  padding-left: var(--safe-left);
+  border-left: 0;
 }
 
 /* In from past the right edge, on a spring, as the app gives up its room on
@@ -7529,9 +7549,9 @@ button.error-notice-raw-toggle:hover {
    success flash they take the pointer, so the text can be selected and copied. */
 .error-toasts {
   position: fixed;
-  right: calc(var(--settings-dock, 0px) + 16px);
+  right: calc(var(--settings-dock, 0px) + var(--safe-right) + 16px);
   /* Above the export dock (ExportDock.tsx), at the same corner. */
-  bottom: calc(16px + var(--export-dock-space, 0px));
+  bottom: calc(var(--safe-bottom) + 16px + var(--export-dock-space, 0px));
   z-index: 9500;
   display: flex;
   flex-direction: column;
@@ -7714,7 +7734,7 @@ textarea[aria-invalid="true"] {
    the connect form that started it may still be open. */
 .oidc-banner {
   position: fixed;
-  top: 12px;
+  top: calc(var(--safe-top) + 12px);
   left: calc(50% - var(--settings-dock, 0px) / 2);
   z-index: 10001;
   align-items: center;
@@ -12240,7 +12260,7 @@ button.peek-toggle.on i {
 /* A short note over the window ("nothing to run"), gone in a moment. */
 .flash-toast {
   position: fixed;
-  bottom: 56px;
+  bottom: calc(var(--safe-bottom) + 56px);
   left: calc(50% - var(--settings-dock, 0px) / 2);
   z-index: 9500;
   padding: 7px 14px;
@@ -12618,8 +12638,8 @@ button.peek-toggle.on i {
    Above the page, under dialogs; error toasts stack above it. ── */
 .export-dock {
   position: fixed;
-  right: calc(var(--settings-dock, 0px) + 16px);
-  bottom: 16px;
+  right: calc(var(--settings-dock, 0px) + var(--safe-right) + 16px);
+  bottom: calc(var(--safe-bottom) + 16px);
   z-index: 48;
   display: flex;
   flex-direction: column;

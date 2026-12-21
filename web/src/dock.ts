@@ -7,6 +7,28 @@
 import { useSyncExternalStore } from "react";
 import { animate, DURATION, EASE } from "./motion";
 
+// Narrower than the sheet's least width beside the app's least room
+// (SettingsSheet), matching styles.css's phone breakpoint: no room to dock.
+const NARROW_QUERY = "(max-width: 640px)";
+let narrowList: MediaQueryList | null = null;
+
+function narrowWindow(): MediaQueryList {
+  narrowList ??= window.matchMedia(NARROW_QUERY);
+  return narrowList;
+}
+
+function subscribeNarrow(listener: () => void): () => void {
+  const list = narrowWindow();
+  list.addEventListener("change", listener);
+  return () => list.removeEventListener("change", listener);
+}
+
+// Whether the window is too narrow to dock the settings sheet beside the
+// app, following it as the window (or a phone's rotation) changes.
+export function useNarrowWindow(): boolean {
+  return useSyncExternalStore(subscribeNarrow, () => narrowWindow().matches);
+}
+
 let dock = 0;
 const listeners = new Set<() => void>();
 
