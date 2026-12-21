@@ -54,7 +54,7 @@
 |---|---|---|
 | `tablepeek` | CLI 엔트리: `serve` 서브커맨드, 브라우저 오픈, MCP stdio 서버 | server, engine |
 | `tablepeek-desktop` | macOS·Windows 데스크톱 앱(Tauri 2). 서버를 앱 안에서 띄우고 네이티브 창에 보여 준다 | server |
-| `tablepeek-android` | 안드로이드 앱(Tauri 2, 실험). 서버를 앱 안에서 띄우고 앱 창에 보여 준다. 설정은 앱 데이터 폴더(`HOME`으로 둠). 안드로이드가 아닌 대상에서는 빈 라이브러리 | server |
+| `tablepeek-android` | 안드로이드 앱(Tauri 2, 실험). 서버를 앱 안에서 띄우고 앱 창에 보여 준다. 설정은 앱 데이터 폴더(`HOME`으로 둠). 새 창으로 여는 링크는 시스템 브라우저로 보낸다. 안드로이드가 아닌 대상에서는 빈 라이브러리. 릴리스는 `TABLEPEEK_DIST=android`로 빌드해 APK를 릴리스 열쇠로 서명한다 | server |
 | `tablepeek-server` | axum 라우터, 토큰·Host 인증, 웹 자산(rust-embed), WS 스트리밍, 세션 스냅샷·저널, SSH 터널(russh), store.json·키체인 | engine, types |
 | `tablepeek-engine` | 커넥션·세션·쿼리 실행. 엔진 등록부(`registry.rs`)와 엔진별 `DriverFactory`·`Driver` 구현(`src/engines/<id>/`), Arrow IPC 직렬화, 쿼리 취소, 행 추가·삭제 | types |
 | `tablepeek-types` | 메시지·결과·접속 설정 공용 타입 (serde) | — |

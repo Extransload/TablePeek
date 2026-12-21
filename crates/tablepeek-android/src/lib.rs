@@ -9,6 +9,7 @@
 #![cfg(target_os = "android")]
 
 use tablepeek_server::launch::{LaunchOptions, Server, DEFAULT_DEMO_ROWS};
+use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
 
@@ -41,6 +42,7 @@ pub fn run() {
                 }
             });
             let opener = app.handle().clone();
+            let spawner = app.handle().clone();
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(url))
                 .on_navigation(move |url| {
                     if is_app_page(url, port) || is_inline(url) {
@@ -48,6 +50,12 @@ pub fn run() {
                     }
                     open_outside(&opener, url);
                     false
+                })
+                // The app has one window: a link the page opens in a new
+                // one (a release page, a download) goes to the browser.
+                .on_new_window(move |url, _features| {
+                    open_outside(&spawner, &url);
+                    NewWindowResponse::Deny
                 })
                 .build()?;
             Ok(())

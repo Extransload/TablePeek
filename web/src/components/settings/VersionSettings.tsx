@@ -143,7 +143,13 @@ export function VersionSettings() {
                 {version.commit}
               </span>
               <span className="version-chip">
-                {version.dist === "release" ? t("릴리스 바이너리") : version.dist === "desktop" ? t("데스크톱 앱") : t("소스 빌드")}
+                {version.dist === "release"
+                  ? t("릴리스 바이너리")
+                  : version.dist === "desktop"
+                    ? t("데스크톱 앱")
+                    : version.dist === "android"
+                      ? t("안드로이드 앱")
+                      : t("소스 빌드")}
               </span>
             </>
           )}

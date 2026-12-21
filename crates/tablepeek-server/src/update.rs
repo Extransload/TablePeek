@@ -27,7 +27,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Short hash of the commit built, "-dirty" with local changes, or "unknown".
 pub const COMMIT: &str = env!("TABLEPEEK_COMMIT");
 /// "release" for the CLI binaries the release workflow builds, "desktop" for
-/// its desktop app, else "source".
+/// its desktop app, "android" for its Android app, else "source".
 pub const DIST: &str = env!("TABLEPEEK_DIST");
 /// The Rust target triple, which names this platform's release archive.
 pub const TARGET: &str = env!("TABLEPEEK_TARGET");
@@ -70,8 +70,12 @@ pub fn version_info() -> VersionInfo {
     }
 }
 
-/// The release archive the release workflow makes for `target`.
+/// The release asset the release workflow makes for `target`: the CLI's
+/// archive, or on Android the app's APK.
 pub fn asset_name(tag: &str, target: &str) -> String {
+    if target.contains("android") {
+        return format!("TablePeek-{tag}-{target}.apk");
+    }
     let extension = if target.contains("windows") {
         "zip"
     } else {
@@ -864,6 +868,10 @@ mod tests {
         assert_eq!(
             asset_name("v0.1.0", "x86_64-pc-windows-msvc"),
             "tablepeek-v0.1.0-x86_64-pc-windows-msvc.zip"
+        );
+        assert_eq!(
+            asset_name("v0.1.0", "aarch64-linux-android"),
+            "TablePeek-v0.1.0-aarch64-linux-android.apk"
         );
     }
 

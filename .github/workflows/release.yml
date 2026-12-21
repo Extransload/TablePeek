@@ -1,9 +1,10 @@
 name: Release
 
 # Pushing a tag vX.Y.Z (or vX.Y.Z-rc.N for a prerelease) builds the release
-# archives and the desktop app, and publishes them on GitHub Releases with
-# the CHANGELOG section as notes and the desktop updater's latest.json. A
-# stable tag then updates the Homebrew cask in Extransload/homebrew-tap.
+# archives, the desktop app and the Android APK, and publishes them on
+# GitHub Releases with the CHANGELOG section as notes and the desktop
+# updater's latest.json. A stable tag then updates the Homebrew cask in
+# Extransload/homebrew-tap.
 # docs/RELEASING.md walks through it.
 on:
   push:
@@ -171,9 +172,85 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  android:
+    name: Android app
+    needs: web
+    runs-on: ubuntu-24.04
+    env:
+      TARGET: aarch64-linux-android
+      # Marks the app as the Android build in /api/version.
+      TABLEPEEK_DIST: android
+      # The release key's certificate (SHA-256). Android installs an update
+      # only over an APK signed with the same key, so a different one fails
+      # the release instead of shipping.
+      APK_CERT_SHA256: c1fde54eede79724ad6f00f0968abd17ced8e9f21241f406582491905f9afc9a
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - uses: actions/download-artifact@v8
+        with:
+          name: web-dist
+          path: web/dist
+      # The runner image has the Android SDK; Gradle fetches the platform the
+      # project compiles against.
+      - name: Use the runner's NDK
+        run: echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      # The Android project's Gradle build calls `cargo tauri` back to build
+      # the Rust library (gen/android/buildSrc), so the CLI is the cargo one.
+      - name: Install the Tauri CLI
+        run: cargo install tauri-cli --version 2.13.1 --locked
+      - name: Build the app
+        working-directory: crates/tablepeek-android
+        run: cargo tauri android build --ci --apk --target aarch64
+      - name: Sign
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          tools="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          unsigned=crates/tablepeek-android/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
+          apk="dist/TablePeek-$TAG-$TARGET.apk"
+          keystore="$RUNNER_TEMP/release.jks"
+          mkdir -p dist
+          printf %s "$ANDROID_KEYSTORE" | base64 -d > "$keystore"
+          "$tools/zipalign" -p 4 "$unsigned" "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --out "$apk" "$RUNNER_TEMP/aligned.apk"
+          rm -f "$keystore" "$apk.idsig"
+          cert="$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          if [ "$cert" != "$APK_CERT_SHA256" ]; then
+            echo "signed with $cert, expected $APK_CERT_SHA256" >&2
+            exit 1
+          fi
+          version="$("$tools/aapt2" dump badging "$apk" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+          echo "versionName $version"
+          if [ "$version" != "${TAG#v}" ]; then
+            echo "expected versionName ${TAG#v}" >&2
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-${{ env.TARGET }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Publish the release
-    needs: [build, desktop]
+    needs: [build, desktop, android]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -187,6 +264,11 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: desktop-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: android-*
           path: dist
           merge-multiple: true
       - run: scripts/package.sh sums dist

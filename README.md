@@ -36,6 +36,8 @@ brew install --cask extransload/tap/tablepeek
 
 **Windows**: run `TablePeek-…-setup.exe` from the [latest release](https://github.com/Extransload/TablePeek/releases/latest). It installs for the current user, without admin rights.
 
+**Android** (experimental, 64-bit ARM): open `TablePeek-…-aarch64-linux-android.apk` from the [latest release](https://github.com/Extransload/TablePeek/releases/latest) on the device. It doesn't save passwords; the [install guide](docs/INSTALL.md#android-app-experimental) has the details.
+
 **In the browser** (macOS, Linux, Windows): download the `tablepeek-…` archive for your platform from the [latest release](https://github.com/Extransload/TablePeek/releases/latest), unpack it, and run:
 
 ```sh

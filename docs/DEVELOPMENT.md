@@ -144,7 +144,7 @@ cargo test
 
 ## Android app (experimental)
 
-`crates/tablepeek-android` starts the server inside an Android app and shows the page in the app's window, keeping its settings in the app's data folder. It isn't released yet. To build it you need JDK 17, the Android SDK (platform and build tools), the Android NDK, the Tauri CLI and the Rust target:
+`crates/tablepeek-android` starts the server inside an Android app and shows the page in the app's window, keeping its settings in the app's data folder. The release workflow builds and signs it ([RELEASING.md](RELEASING.md)). To build it yourself you need JDK 17, the Android SDK (platform and build tools), the Android NDK, the Tauri CLI and the Rust target:
 
 ```sh
 brew install openjdk@17
@@ -160,7 +160,7 @@ cd crates/tablepeek-android
 cargo tauri android build --apk --target aarch64
 ```
 
-The APK comes out unsigned under `gen/android/app/build/outputs/apk/`; sign it with `apksigner` from the build tools before `adb install`. Updates install only over an APK signed with the same key. The app can't save passwords (Android has no keychain the server reaches, so the connection form asks for them each time), and Android may pause it in the background.
+The APK comes out unsigned under `gen/android/app/build/outputs/apk/`; sign it with `apksigner` from the build tools before `adb install`. Android installs it over an installed TablePeek only when both are signed with the same key, so uninstall a release build before installing your own. The app can't save passwords (Android has no keychain the server reaches, so the connection form asks for them each time), and Android may pause it in the background.
 
 ## Test databases
 

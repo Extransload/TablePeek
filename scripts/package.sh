@@ -92,7 +92,7 @@ sums() {
   (
     cd "$dir"
     shopt -s nullglob
-    local files=(tablepeek-v*.tar.gz tablepeek-v*.zip TablePeek-v*.dmg TablePeek-v*.app.tar.gz TablePeek-v*-setup.exe)
+    local files=(tablepeek-v*.tar.gz tablepeek-v*.zip TablePeek-v*.dmg TablePeek-v*.app.tar.gz TablePeek-v*-setup.exe TablePeek-v*.apk)
     [ ${#files[@]} -gt 0 ] || { echo "package: no archives in $dir" >&2; exit 1; }
     if command -v sha256sum > /dev/null; then
       sha256sum "${files[@]}" > SHA256SUMS

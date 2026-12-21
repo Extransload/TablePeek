@@ -5,7 +5,8 @@
 // files differ from it, or "unknown" without git (a source archive).
 // TABLEPEEK_DIST is "release" when the release workflow builds the CLI with
 // TABLEPEEK_DIST=release, "desktop" when it builds the desktop app with
-// TABLEPEEK_DIST=desktop, otherwise "source".
+// TABLEPEEK_DIST=desktop, "android" when it builds the Android app with
+// TABLEPEEK_DIST=android, otherwise "source".
 // TABLEPEEK_TARGET is the Rust target triple, which names the release asset
 // for this platform.
 
@@ -18,6 +19,7 @@ fn main() {
     let dist = match std::env::var("TABLEPEEK_DIST").as_deref() {
         Ok("release") => "release",
         Ok("desktop") => "desktop",
+        Ok("android") => "android",
         _ => "source",
     };
     println!("cargo:rustc-env=TABLEPEEK_DIST={dist}");

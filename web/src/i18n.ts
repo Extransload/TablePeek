@@ -3468,6 +3468,11 @@ const EN: Record<string, string> = {
   "macOS가 내려받은 파일이라며 실행을 막으면 격리 표시를 지웁니다.":
     "If macOS refuses to run it as a downloaded file, remove the quarantine flag.",
   "다시 실행하고 버전을 확인합니다.": "Start it again and check the version.",
+  "새 APK를 내려받습니다.": "Download the new APK.",
+  "내려받은 APK를 열어 설치합니다. 지금 앱 위에 설치되고, 저장한 연결과 설정은 그대로 남습니다.":
+    "Open the downloaded APK to install it. It installs over this app and keeps your saved connections and settings.",
+  "안드로이드가 설치를 막으면, APK를 연 앱(브라우저나 내 파일)에 앱 설치를 허용합니다.":
+    "If Android blocks the install, allow the app you opened the APK from (the browser or My Files) to install apps.",
   "소스에서 빌드한 TablePeek입니다. 저장소 폴더에서 새 코드를 받아 다시 빌드합니다.":
     "This TablePeek was built from source. Pull the new code in the repository folder and build again.",
   "TablePeek을 끄고(터미널에서 Ctrl+C) 다시 실행합니다.": "Stop TablePeek (Ctrl+C in its terminal) and start it again.",
@@ -3498,6 +3503,7 @@ const EN: Record<string, string> = {
   "지금 확인": "Check now",
   "다시 알리기": "Notify me again",
   "데스크톱 앱": "Desktop app",
+  "안드로이드 앱": "Android app",
   "다시 시작해서 업데이트": "Restart to update",
   "TablePeek {latest}으로 업데이트 (지금 {current})": "Update to TablePeek {latest} (you have {current})",
   "{latest} 내려받는 중…": "Downloading {latest}…",

@@ -4,6 +4,10 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Added
+
+- **An experimental Android app.** Each release now has `TablePeek-…-aarch64-linux-android.apk` for 64-bit ARM devices on Android 7.0 or later: the same TablePeek, running its server inside the app, best on a tablet or Samsung DeX. It asks for passwords each time instead of saving them, connects over TLS with the device's own certificates, and its update notice links the new APK.
+
 ## [0.21.0] - 2026-12-11
 
 Write SQL with AI looks at your tables, and with your leave their values, before it answers, and checks its SQL on the database.

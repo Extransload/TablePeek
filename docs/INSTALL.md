@@ -1,10 +1,11 @@
 # Installing TablePeek
 
-TablePeek comes as a **desktop app** (macOS, Windows) and as a **command-line binary** (macOS, Linux, Windows) that serves the same UI to your browser. Both are on [GitHub Releases](https://github.com/Extransload/TablePeek/releases), or you can [build from source](DEVELOPMENT.md#build-from-source). SQLite is bundled and TLS uses rustls, so there is no OpenSSL or database client library to install.
+TablePeek comes as a **desktop app** (macOS, Windows), as an experimental **Android app**, and as a **command-line binary** (macOS, Linux, Windows) that serves the same UI to your browser. All three are on [GitHub Releases](https://github.com/Extransload/TablePeek/releases), or you can [build from source](DEVELOPMENT.md#build-from-source). SQLite is bundled and TLS uses rustls, so there is no OpenSSL or database client library to install.
 
 The app and the command line keep everything in the same places: connections, history and UI state in `~/.tablepeek`, passwords in the OS keychain. You can switch between them freely.
 
 - [Desktop app](#desktop-app-macos-windows)
+- [Android app](#android-app-experimental)
 - [Command-line binary](#command-line-binary)
 - [Updating](#updating)
 - [Update check](#update-check)
@@ -40,6 +41,18 @@ Linux has no desktop app; use the [command-line binary](#command-line-binary).
 ### MCP and the desktop app
 
 The app picks a new port and token at each launch and shows neither, so an MCP client cannot be pointed at it. For [MCP](GUIDE.md#mcp-for-ai-clients), run `tablepeek serve` (it prints its URL and token) alongside or instead of the app; both share `~/.tablepeek`.
+
+## Android app (experimental)
+
+The Android app runs the same server inside the app, made for a tablet or Samsung DeX with a keyboard more than for a phone's narrow screen. It needs Android 7.0 or later on a 64-bit ARM device. It isn't on Google Play: download `TablePeek-vX.Y.Z-aarch64-linux-android.apk` from the release on the device and open it. The first time, Android asks you to allow the app you opened it from (the browser or My Files) to install apps.
+
+It differs from the desktop app in a few ways:
+
+- **No saved passwords.** Android has no keychain the server can reach, so the connection form leaves out saving the password and asks for it each time you connect.
+- **Its own data.** Connections, history and settings stay in the app's data folder; uninstalling the app removes them.
+- **Android may stop it in the background.** Coming back after that starts the app again on the home screen; your unsent queries come back when you connect.
+
+The APK is signed with TablePeek's release key, whose certificate has the SHA-256 fingerprint `C1:FD:E5:4E:ED:E7:97:24:AD:6F:00:F0:96:8A:BD:17:CE:D8:E9:F2:12:41:F4:06:58:24:91:90:5F:9A:FC:9A`. Android installs a new version over the app only when it carries the same signature.
 
 ## Command-line binary
 
@@ -114,6 +127,8 @@ TablePeek tells you when a newer release is out. A notice at the top of the app 
 
 **The desktop app.** The app updates itself. When the check finds a newer release, the app downloads it in the background and checks its update signature against the key built into the app; nothing is installed yet. Once it is ready, a **Restart to update** pill appears in the top bar (and on the home screen). Click it to install the new version over the current app and start again (on Windows the installer reopens the app); hover it to see the version. If installing fails, for example because the app sits in a folder you cannot write to, the pill says so and clicking it tries again. Right-click the pill for the release notes or to skip that version. Settings > General shows the same state (downloading, downloaded) with **Check now** and the same button. While the app stays open it looks again every hour, still asking GitHub at most once a day, and a newer release replaces one already downloaded. Downloading the new `.dmg` or setup `.exe` by hand always works.
 
+**The Android app.** The notice's update steps link the new APK; open it on the device to install it over the current app, keeping your connections and settings.
+
 **Homebrew.** The app's own updates keep it current. `brew upgrade --cask --greedy tablepeek` moves it to the cask's version as well.
 
 **A downloaded binary.** Quit TablePeek, download the archive for the new version as in [Command-line binary](#command-line-binary), and replace the old `tablepeek` binary with the new one (on macOS, clear the quarantine mark again). Your connections and settings live in `~/.tablepeek` and the OS keychain, not next to the binary, so they carry over.
@@ -139,4 +154,4 @@ The server, not the page, asks GitHub whether a newer release is out. When the a
 - **Turning it off.** Clear Settings > General > **Check for new versions** (kept in `update.json`), or start the server with `TABLEPEEK_NO_UPDATE_CHECK=1` (any value but empty or `0`), which wins over the setting; CI and packagers can use it. Either way no request is made at all.
 - **Mirrors.** `TABLEPEEK_UPDATE_URL` replaces the GitHub URL with any endpoint answering in the shape of GitHub's latest-release API (`tag_name`, `html_url`, `published_at`, `body`, `draft`, `prerelease`, `assets[].name`, `assets[].browser_download_url`). The tests use it to point the check at a local server.
 
-`tablepeek --version` and `GET /api/version` report the version, the commit it was built from (`-dirty` with uncommitted changes), and whether it is a `release` binary, the `desktop` app, or a `source` build.
+`tablepeek --version` and `GET /api/version` report the version, the commit it was built from (`-dirty` with uncommitted changes), and whether it is a `release` binary, the `desktop` app, the `android` app, or a `source` build.

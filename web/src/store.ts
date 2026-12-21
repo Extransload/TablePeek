@@ -1558,12 +1558,15 @@ async function cancelOidcLogin(id: string): Promise<void> {
   await api<{ ok: boolean }>(`/api/oidc/logins?id=${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
-// What this build is: its version, commit and how it was built ("release"
-// CLI binary, "desktop" app, or "source" build).
+// How a build was made: the "release" CLI binary, the "desktop" app, the
+// "android" app, or a "source" build.
+export type BuildDist = "release" | "desktop" | "android" | "source";
+
+// What this build is: its version, commit and how it was built.
 export interface VersionInfo {
   version: string;
   commit: string;
-  dist: "release" | "desktop" | "source";
+  dist: BuildDist;
   target: string;
 }
 
@@ -1581,7 +1584,7 @@ export interface UpdateStatus {
   checked_at: number | null;
   error: string | null;
   skipped: string | null;
-  dist: "release" | "desktop" | "source";
+  dist: BuildDist;
   target: string;
   asset_name: string | null;
   asset_url: string | null;

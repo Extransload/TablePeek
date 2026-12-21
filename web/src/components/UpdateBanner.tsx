@@ -105,6 +105,21 @@ export function UpdateHowDialog({
   // The archive itself when the release has one for this platform, else
   // the release page to pick from.
   const download = update.asset_url ?? update.url;
+  const asset = (
+    <>
+      {download !== null ? (
+        <a className="update-how-asset mono" href={download} target="_blank" rel="noopener noreferrer">
+          <DownloadIcon size={11} />
+          {update.asset_name ?? latest}
+        </a>
+      ) : (
+        <code className="update-how-asset mono">{update.asset_name}</code>
+      )}
+      {update.asset_url === null && update.asset_name !== null ? (
+        <span className="helper">{t("릴리스 페이지에서 위 이름의 파일을 고르세요.")}</span>
+      ) : null}
+    </>
+  );
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -121,21 +136,22 @@ export function UpdateHowDialog({
           </span>
         </div>
         <div className="modal-body update-how-body">
-          {update.dist === "release" ? (
+          {update.dist === "android" ? (
+            <ol className="update-how-steps">
+              <li>
+                <span>{t("새 APK를 내려받습니다.")}</span>
+                {asset}
+              </li>
+              <li>
+                <span>{t("내려받은 APK를 열어 설치합니다. 지금 앱 위에 설치되고, 저장한 연결과 설정은 그대로 남습니다.")}</span>
+                <span className="helper">{t("안드로이드가 설치를 막으면, APK를 연 앱(브라우저나 내 파일)에 앱 설치를 허용합니다.")}</span>
+              </li>
+            </ol>
+          ) : update.dist === "release" ? (
             <ol className="update-how-steps">
               <li>
                 <span>{t("{platform}용 압축 파일을 내려받습니다.", { platform })}</span>
-                {download !== null ? (
-                  <a className="update-how-asset mono" href={download} target="_blank" rel="noopener noreferrer">
-                    <DownloadIcon size={11} />
-                    {update.asset_name ?? latest}
-                  </a>
-                ) : (
-                  <code className="update-how-asset mono">{update.asset_name}</code>
-                )}
-                {update.asset_url === null && update.asset_name !== null ? (
-                  <span className="helper">{t("릴리스 페이지에서 위 이름의 파일을 고르세요.")}</span>
-                ) : null}
+                {asset}
               </li>
               <li>
                 <span>{t("TablePeek을 끄고(터미널에서 Ctrl+C), 압축을 풀어 나온 {binary}로 지금 쓰는 실행 파일을 바꿉니다.", { binary })}</span>
