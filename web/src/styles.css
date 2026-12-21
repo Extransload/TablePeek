@@ -42,6 +42,14 @@ body,
   margin: 0;
 }
 
+/* A phone app draws under the system's status and navigation bars
+   (viewport-fit=cover); the page keeps clear of them while its background
+   fills in behind. Zero on a desktop window or a browser tab. */
+#root {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+
 /* Text sizes are written in px at the default font size (12px) and scaled
    by --ui-scale, which Settings → Appearance → Font size sets. */
 body {
