@@ -4,6 +4,10 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-21
+
+TablePeek on Android, as an experimental app.
+
 ### Added
 
 - **An experimental Android app.** Each release now has `TablePeek-…-aarch64-linux-android.apk` for 64-bit ARM devices on Android 7.0 or later: the same TablePeek, running its server inside the app, best on a tablet or Samsung DeX. It asks for passwords each time instead of saving them, connects over TLS with the device's own certificates, and its update notice links the new APK.
@@ -456,7 +460,8 @@ The first versioned release of TablePeek: a local-first database client with a R
 - **Releases.** Prebuilt archives for macOS (Apple silicon and Intel), Linux (x86_64 and aarch64), and Windows (x86_64) on GitHub Releases with `SHA256SUMS`, beside source builds.
 - **Version and updates.** `tablepeek --version` and `GET /api/version` report the version, commit, build kind (release or source), and target. An in-app notice says when a newer stable release is out, with a link to its notes, update steps for release and source installs, and "skip this version". GitHub Releases is checked at most once a day and nothing is shown when offline. Turn the check off under Settings > General or with `TABLEPEEK_NO_UPDATE_CHECK=1`; `TABLEPEEK_UPDATE_URL` points it at another endpoint.
 
-[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.22.0...HEAD
+[0.22.0]: https://github.com/Extransload/TablePeek/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/Extransload/TablePeek/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/Extransload/TablePeek/compare/v0.19.6...v0.20.0
 [0.19.6]: https://github.com/Extransload/TablePeek/compare/v0.19.5...v0.19.6
