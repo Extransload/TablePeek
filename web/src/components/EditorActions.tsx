@@ -6,6 +6,8 @@ import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { ChevronIcon, PlayIcon, StopIcon } from "./icons";
 
 interface EditorActionsProps {
+  // On a phone's width Run's label is cut to the one word, to fit.
+  short?: boolean;
   // Rows a run fetches at most; MAX_ROWS_LIMIT reads as "No limit".
   limit: number;
   running: boolean;
@@ -31,6 +33,7 @@ interface OpenMenu {
 // The editor bar's right end: the row limit, Beautify and
 // Run Current, each with the rest of its choices behind ⌄.
 export function EditorActions({
+  short = false,
   limit,
   running,
   runHint,
@@ -121,7 +124,7 @@ export function EditorActions({
             title={withHint(t("현재 쿼리 실행"), runHint)}
           >
             <PlayIcon size={10} />
-            {t("현재 쿼리 실행")}
+            {short ? t("실행") : t("현재 쿼리 실행")}
             <span className="split-hint">{runHint}</span>
           </button>
         )}

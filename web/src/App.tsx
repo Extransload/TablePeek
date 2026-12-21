@@ -8,7 +8,7 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { appAreaWidth } from "./dock";
+import { appAreaWidth, useNarrowWindow } from "./dock";
 import { Collapse } from "./components/Collapse";
 import { CommandPalette, type PaletteAction, type PaletteSource } from "./components/CommandPalette";
 import { ColumnPicker, type ColumnEntry } from "./components/ColumnPicker";
@@ -18,6 +18,7 @@ import { ConnSwitcher, nextLinkMark, type LinkMark } from "./components/ConnSwit
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { DataTabToolbar, type DataProgress, type DataTotal } from "./components/DataToolbar";
 import { EditorActions } from "./components/EditorActions";
+import { PhoneTabs, type PhonePane } from "./components/PhoneTabs";
 import {
   dropTableSql,
   laravelSchemaScript,
@@ -6339,6 +6340,21 @@ export default function App() {
       : resultLoading && activeTab !== null
         ? activeTab.id
         : null;
+  // On a phone the workbench's panes take turns (PhoneTabs): a tab opens on
+  // what it is for, its editor or its rows, and a run shows its result.
+  const narrow = useNarrowWindow();
+  const [phonePane, setPhonePane] = useState<PhonePane>("editor");
+  const activeTabId = activeTab?.id ?? null;
+  const activeIsQuery = activeTab?.kind === "query";
+  useEffect(() => {
+    setPhonePane(activeIsQuery ? "editor" : "result");
+  }, [activeTabId, activeIsQuery]);
+  useEffect(() => {
+    if (runningTabId !== null && runningTabId === activeTabId) {
+      setPhonePane("result");
+    }
+  }, [runningTabId, activeTabId]);
+  const pane: PhonePane = phonePane === "editor" && !activeIsQuery ? "result" : phonePane;
   const autoHydratedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -6491,7 +6507,7 @@ export default function App() {
           <div className="tabbar surface-top">
             <button
               type="button"
-              className={`icon-button tabbar-side${schemaOpen ? " active" : ""}`}
+              className={`icon-button tabbar-side tabbar-panel${schemaOpen ? " active" : ""}`}
               onClick={() => setSchemaOpen((value) => !value)}
               title={withHint(schemaOpen ? t("스키마 패널 숨기기") : t("스키마 패널 표시"), shortcutHint(settings.keymap, "toggleSidebar"))}
             >
@@ -6579,7 +6595,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                className={`icon-button tabbar-side${consoleOpen ? " active" : ""}`}
+                className={`icon-button tabbar-side tabbar-panel${consoleOpen ? " active" : ""}`}
                 onClick={() => setConsoleOpen(!consoleOpen)}
                 title={withHint(consoleOpen ? t("아래 콘솔 닫기") : t("아래 콘솔 열기"), shortcutHint(settings.keymap, "toggleConsole"))}
               >
@@ -6587,7 +6603,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                className={`icon-button tabbar-side${detailPanelOpen ? " active" : ""}`}
+                className={`icon-button tabbar-side tabbar-panel${detailPanelOpen ? " active" : ""}`}
                 onClick={toggleDetailPanel}
                 title={withHint(detailPanelOpen ? t("행 상세 패널 닫기") : t("행 상세 패널 열기"), shortcutHint(settings.keymap, "toggleDetail"))}
               >
@@ -6599,6 +6615,7 @@ export default function App() {
           <DetailSlotContext.Provider value={detailSlot}>
           <div
             className="workbench"
+            data-phone-pane={narrow ? pane : undefined}
             style={
               {
                 ...(sidebarWidth === null ? {} : { "--sidebar-w": `${sidebarWidth}px` }),
@@ -6606,7 +6623,7 @@ export default function App() {
               } as CSSProperties
             }
           >
-            {schemaOpen && activeConnId !== null ? (
+            {(schemaOpen || (narrow && pane === "list")) && activeConnId !== null ? (
               <>
                 <SidebarPanel
                   key={activeConnId}
@@ -6623,6 +6640,7 @@ export default function App() {
                       conn={activeConnId}
                       version={historyVersion}
                       active={active}
+                      openOnClick={narrow}
                       onOpen={(sqlText) => (documentConn ? openMongoshTab(undefined, sqlText) : searchConn ? openSearchConsoleTab(sqlText) : void openQueryTab(sqlText))}
                       onRun={documentConn ? (sqlText) => openMongoshTab(undefined, sqlText) : searchConn ? (sqlText) => openSearchConsoleTab(sqlText) : runInNewTab}
                       onInsert={documentConn ? (sqlText) => openMongoshTab(undefined, sqlText) : searchConn ? (sqlText) => openSearchConsoleTab(sqlText) : insertIntoEditor}
@@ -6834,6 +6852,7 @@ export default function App() {
                         ) : null}
                         <span className="spacer" />
                         <EditorActions
+                          short={narrow}
                           limit={maxRows}
                           running={connRunning}
                           runHint={shortcutHint(settings.keymap, "run")}
@@ -7486,7 +7505,7 @@ export default function App() {
                   )}
                 </div>
               </div>
-              {consoleOpen && activeConnId !== null ? (
+              {(consoleOpen || (narrow && pane === "console")) && activeConnId !== null ? (
                 <>
                   <div
                     className="console-splitter"
@@ -7500,7 +7519,7 @@ export default function App() {
                 </>
               ) : null}
             </div>
-            {detailPanelOpen ? (
+            {detailPanelOpen && !narrow ? (
               <>
                 <div
                   className="detail-splitter"
@@ -7552,6 +7571,7 @@ export default function App() {
               </>
             ) : null}
           </div>
+          {narrow ? <PhoneTabs pane={pane} editor={activeIsQuery} onPane={setPhonePane} /> : null}
           </DetailSlotContext.Provider>
         </>
       )}

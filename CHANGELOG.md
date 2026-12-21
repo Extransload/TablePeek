@@ -4,6 +4,14 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+### Changed
+
+- **A phone gets one pane at a time.** On a screen 640px wide or less, tabs at the bottom switch between the list, the editor, the results and the console, each across the whole width. Running a query or opening a table shows its rows, a tap on a history entry opens it, and the editor bar's Run button fits on screen. Wider screens, a tablet or Samsung DeX included, keep the side-by-side layout.
+
+### Fixed
+
+- **Settings on a phone.** The settings sheet covers a narrow screen instead of squeezing the app beside it, and dialogs and the settings sheet keep clear of the Android app's status and navigation bars.
+
 ## [0.22.0] - 2026-12-21
 
 TablePeek on Android, as an experimental app.

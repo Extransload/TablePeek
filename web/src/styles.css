@@ -4936,6 +4936,81 @@ html.settings-docked :is(.modal-backdrop, .palette-backdrop) > * {
   animation: tablepeek-sheet-in var(--motion-spring) var(--ease-spring) backwards;
 }
 
+/* Phone layout. At 640px wide or less (dock.ts, useNarrowWindow) the
+   workbench shows one pane at a time, the one PhoneTabs picks at the bottom
+   (data-phone-pane); the panels' toggles, drag edges and key hints give way,
+   and the editor bar's buttons keep their icons only. */
+.phone-tabs {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  height: 56px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--panel);
+}
+
+.phone-tabs button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+  font-size: calc(11px * var(--ui-scale, 1));
+}
+
+.phone-tabs button.active {
+  color: var(--accent);
+}
+
+.phone-tabs button:disabled {
+  opacity: 0.4;
+}
+
+@media (max-width: 640px) {
+  .tabbar-panel,
+  .sidebar-splitter,
+  .console-splitter,
+  .h-splitter,
+  .v-splitter,
+  .split-hint {
+    display: none;
+  }
+
+  .editor-bar .icon-text-button {
+    gap: 0;
+    font-size: 0;
+  }
+}
+
+.workbench[data-phone-pane="list"] .workbench-stack,
+.workbench[data-phone-pane]:not([data-phone-pane="list"]) .schema-sidebar,
+.workbench[data-phone-pane]:not([data-phone-pane="console"]) .console-panel,
+.workbench[data-phone-pane="console"] .workbench-main,
+.workbench[data-phone-pane="editor"] .result-pane,
+.workbench[data-phone-pane="result"] .editor-pane {
+  display: none;
+}
+
+.workbench[data-phone-pane="list"] .schema-sidebar {
+  flex: 1;
+  width: auto;
+  border-right: 0;
+}
+
+/* The panes' own sizes (dragged splits, a saved console height) are for
+   panes side by side. */
+.workbench[data-phone-pane] :is(.editor-pane, .result-pane, .console-panel) {
+  flex: 1 1 auto !important;
+  height: auto !important;
+  max-height: none;
+}
+
 /* On a window too narrow to dock it beside the app (a phone), the sheet
    covers the whole window (SettingsSheet, useNarrowWindow). */
 .settings-sheet.covering {

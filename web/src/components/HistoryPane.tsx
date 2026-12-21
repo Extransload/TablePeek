@@ -18,6 +18,8 @@ interface HistoryPaneProps {
   version: number;
   // The tab is showing: reload what may have changed while it was hidden.
   active: boolean;
+  // One click opens an entry, not two: a phone, where a tap is the click.
+  openOnClick?: boolean;
   onOpen(sql: string): void;
   onRun(sql: string): void;
   onInsert(sql: string): void;
@@ -37,7 +39,7 @@ interface Day {
 
 // The History tab: this connection's statements, newest first, under a
 // heading per day; today's day starts open.
-export function HistoryPane({ conn, version, active, onOpen, onRun, onInsert }: HistoryPaneProps) {
+export function HistoryPane({ conn, version, active, openOnClick = false, onOpen, onRun, onInsert }: HistoryPaneProps) {
   const [entries, setEntries] = useState<HistoryEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
@@ -236,8 +238,13 @@ export function HistoryPane({ conn, version, active, onOpen, onRun, onInsert }: 
                       key={entry.id}
                       data-history-id={entry.id}
                       title={entry.error ?? undefined}
-                      onClick={() => setSelected(entry.id)}
-                      onDoubleClick={() => onOpen(entry.sql)}
+                      onClick={() => {
+                        setSelected(entry.id);
+                        if (openOnClick) {
+                          onOpen(entry.sql);
+                        }
+                      }}
+                      onDoubleClick={openOnClick ? undefined : () => onOpen(entry.sql)}
                       onContextMenu={(event) => {
                         event.preventDefault();
                         setSelected(entry.id);

@@ -559,6 +559,8 @@ const EN: Record<string, string> = {
   "서버 연결": "Connect to server",
   "실행 기록": "History",
   "콘솔": "Console",
+  "에디터": "Editor",
+  "화면 칸": "Panes",
   "선택된 행이 없습니다": "No row selected",
   "이 연결에서 최근 실행한 쿼리 30개의 실행 시간입니다.": "Run times of the last 30 queries on this connection.",
   "복사·붙여넣기·실행 취소 같은 편집 키는 쓸 수 없습니다": "Editing keys such as copy, paste and undo can't be used",

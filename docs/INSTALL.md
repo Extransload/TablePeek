@@ -44,7 +44,7 @@ The app picks a new port and token at each launch and shows neither, so an MCP c
 
 ## Android app (experimental)
 
-The Android app runs the same server inside the app, made for a tablet or Samsung DeX with a keyboard more than for a phone's narrow screen. It needs Android 7.0 or later on a 64-bit ARM device. It isn't on Google Play: download `TablePeek-vX.Y.Z-aarch64-linux-android.apk` from the release on the device and open it. The first time, Android asks you to allow the app you opened it from (the browser or My Files) to install apps.
+The Android app runs the same server inside the app. On a tablet or Samsung DeX it looks like the desktop app; on a phone, tabs at the bottom show the list, the editor, the results or the console one at a time. It needs Android 7.0 or later on a 64-bit ARM device. It isn't on Google Play: download `TablePeek-vX.Y.Z-aarch64-linux-android.apk` from the release on the device and open it. The first time, Android asks you to allow the app you opened it from (the browser or My Files) to install apps.
 
 It differs from the desktop app in a few ways:
 
