@@ -215,6 +215,8 @@ jobs:
         working-directory: crates/tablepeek-android
         run: cargo tauri android build --ci --apk --target aarch64
       - name: Sign
+        # bash with pipefail: a failing apksigner fails the step.
+        shell: bash
         env:
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -230,7 +232,9 @@ jobs:
           "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD --out "$apk" "$RUNNER_TEMP/aligned.apk"
           rm -f "$keystore" "$apk.idsig"
-          cert="$("$tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          # "Signer #1 certificate SHA-256 digest: …" up to build-tools 36,
+          # "V3.0 Signer: certificate SHA-256 digest: …" from 37.
+          cert="$("$tools/apksigner" verify --print-certs "$apk" | awk '/certificate SHA-256 digest:/ && !found { print $NF; found = 1 }')"
           if [ "$cert" != "$APK_CERT_SHA256" ]; then
             echo "signed with $cert, expected $APK_CERT_SHA256" >&2
             exit 1
