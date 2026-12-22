@@ -4,6 +4,8 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-12-22
+
 TablePeek made for a phone: thumbs, the on-screen keyboard and gestures. And a query's result sorts by a click on a column's name, on every screen.
 
 ### Added
@@ -495,7 +497,8 @@ The first versioned release of TablePeek: a local-first database client with a R
 - **Releases.** Prebuilt archives for macOS (Apple silicon and Intel), Linux (x86_64 and aarch64), and Windows (x86_64) on GitHub Releases with `SHA256SUMS`, beside source builds.
 - **Version and updates.** `tablepeek --version` and `GET /api/version` report the version, commit, build kind (release or source), and target. An in-app notice says when a newer stable release is out, with a link to its notes, update steps for release and source installs, and "skip this version". GitHub Releases is checked at most once a day and nothing is shown when offline. Turn the check off under Settings > General or with `TABLEPEEK_NO_UPDATE_CHECK=1`; `TABLEPEEK_UPDATE_URL` points it at another endpoint.
 
-[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.23.0...HEAD
+[Unreleased]: https://github.com/Extransload/TablePeek/compare/v0.24.0...HEAD
+[0.24.0]: https://github.com/Extransload/TablePeek/compare/v0.23.0...v0.24.0
 [0.23.0]: https://github.com/Extransload/TablePeek/compare/v0.22.0...v0.23.0
 [0.22.0]: https://github.com/Extransload/TablePeek/compare/v0.21.0...v0.22.0
 [0.21.0]: https://github.com/Extransload/TablePeek/compare/v0.20.0...v0.21.0
