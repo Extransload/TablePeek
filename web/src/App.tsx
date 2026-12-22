@@ -17,8 +17,16 @@ import { CreateTableModal } from "./components/CreateTableModal";
 import { ConnSwitcher, nextLinkMark, type LinkMark } from "./components/ConnSwitcher";
 import { ContextMenu, type ContextMenuItem } from "./components/ContextMenu";
 import { DataTabToolbar, type DataProgress, type DataTotal } from "./components/DataToolbar";
-import { EditorActions } from "./components/EditorActions";
+import { EditorActions, LIMITS } from "./components/EditorActions";
+import { PhoneBar } from "./components/PhoneBar";
+import { PhoneFilterChips, PhoneFilterSheet } from "./components/PhoneFilter";
+import { PhoneReview, PhoneRowCard } from "./components/PhoneRowCard";
+import { PhoneMenu, PhoneSheet } from "./components/PhoneSheet";
+import { PhoneSqlKeys } from "./components/PhoneSqlKeys";
 import { PhoneTabs, type PhonePane } from "./components/PhoneTabs";
+import { useKeyboardOpen, usePhoneFold } from "./phone";
+import { PULL_ENOUGH } from "./grid/touch";
+import { dragGridZoom, gridZoom, keepGridZoom, ZOOM_STEPS } from "./grid/zoom";
 import {
   dropTableSql,
   laravelSchemaScript,
@@ -117,20 +125,33 @@ import type { SearchAdminEffect, SearchAdminRequest, TargetKind } from "./engine
 import {
   AlertIcon,
   CheckIcon,
+  ChevronDownIcon,
+  CodeIcon,
+  ColumnsIcon,
+  CopyIcon,
   DiagramIcon,
+  DownloadIcon,
+  FilterIcon,
   HomeIcon,
   JobsIcon,
+  LinkIcon,
+  ListIcon,
+  LogIcon,
   MoreIcon,
   PanelIcon,
   PanelLeftIcon,
   PanelBottomIcon,
+  PlayIcon,
   PlusIcon,
   PlugIcon,
+  RefreshIcon,
   SettingsIcon,
   SnippetIcon,
   SparkleIcon,
+  ZoomIcon,
   StarIcon,
   StopIcon,
+  TableIcon,
 } from "./components/icons";
 import {
   buildCountSql,
@@ -167,6 +188,7 @@ import {
   type AppSettings,
   type FontArea,
 } from "./settings";
+import { writeClipboard as copyText } from "./clipboard";
 import { cellToString, fkFilterFor, quickFilterFor } from "./rowOps";
 import {
   bindParams,
@@ -249,6 +271,7 @@ import {
   patchTab,
   queryNumberOf,
   DEFAULT_PAGE_SIZE,
+  PAGE_SIZE_OPTIONS,
   renameTab,
   seedSqlForMeta,
   snapshotOf,
@@ -432,6 +455,44 @@ async function writeClipboard(text: string): Promise<void> {
   } catch {
     notifyError(t("클립보드에 복사하지 못했습니다"));
   }
+}
+
+// The row open in a phone's card, and what finds it again in rows read anew:
+// its key's values, null where the rows have none.
+interface RowCard {
+  tabId: string;
+  result: GridResult;
+  row: number;
+  key: string | null;
+}
+
+function rowIdentity(result: GridResult, row: number): string | null {
+  const { pk, columns } = result.meta;
+  if (pk === null || pk.length === 0) {
+    return null;
+  }
+  const values = pk.map((name) => (columns.includes(name) ? result.source.cell(row, columns.indexOf(name)) : undefined));
+  return values.includes(undefined) ? null : JSON.stringify(values.map(cellToString));
+}
+
+// The row with that key; "loading" while rows it may be among are on their
+// way, null when it isn't there.
+function findRow(result: GridResult, key: string | null): number | "loading" | null {
+  if (key === null || result.meta.pk === null) {
+    return null;
+  }
+  for (let row = 0; row < result.source.rowCount; row += 1) {
+    const identity = rowIdentity(result, row);
+    if (identity === null || identity === key) {
+      return identity === null ? "loading" : row;
+    }
+  }
+  return null;
+}
+
+// Tabs that are typed in: SQL, a mongosh shell, a search console.
+function isTypedTab(tab: WorkbenchTab | null): boolean {
+  return tab !== null && (tab.kind === "query" || tab.kind === "mongosh" || tab.kind === "searchConsole");
 }
 
 function errorOf(error: unknown, fallback: string): string {
@@ -779,6 +840,16 @@ export default function App() {
   // A short note shown over the window for a moment ("nothing to run"): where
   // the result pane shows rows, the message view's note wouldn't be seen.
   const [flash, setFlash] = useState<string | null>(null);
+  // A phone's width (dock.ts), and what only a phone shows: the row open in
+  // its card, a held cell's menu, the filter and an edit waiting to be run.
+  const narrow = useNarrowWindow();
+  const keyboardOpen = useKeyboardOpen();
+  const [rowCard, setRowCard] = useState<RowCard | null>(null);
+  const [heldCell, setHeldCell] = useState<{ row: number; col: number; result: GridResult } | null>(null);
+  const [phoneFilter, setPhoneFilter] = useState(false);
+  const [phoneReview, setPhoneReview] = useState<{ sql: string; answer(run: boolean): void } | null>(null);
+  const pullRef = useRef<HTMLDivElement | null>(null);
+  const appRef = useRef<HTMLDivElement | null>(null);
   const flashTimerRef = useRef(0);
   // What SQL completion knows of the connection: tables with their columns, and its foreign keys.
   const [schemaMap, setSchemaMap] = useState<Record<string, CompletionColumn[]>>({});
@@ -884,6 +955,8 @@ export default function App() {
   }, []);
   const editorRef = useRef<SqlEditorHandle | null>(null);
   const gridHostRef = useRef<GridHostHandle | null>(null);
+  // The query result whose rows are being put in order (sortQueryResult).
+  const sortingRef = useRef<WindowedRowSource | null>(null);
   const resultBodyRef = useRef<HTMLDivElement | null>(null);
   const mainRef = useRef<HTMLDivElement | null>(null);
   const workspacesRef = useRef(workspaces);
@@ -1276,7 +1349,7 @@ export default function App() {
     ? (activeDataTab?.sorts ?? [])
         .map((sort) => ({ columnIndex: dataMeta.columns.indexOf(sort.column), dir: sort.dir }))
         .filter((indicator) => indicator.columnIndex >= 0)
-    : undefined;
+    : state.result?.source.sortMarks();
   const columnEntries: ColumnEntry[] = (() => {
     if (!activeDataTab) {
       return [];
@@ -2170,21 +2243,82 @@ export default function App() {
     } else {
       setTabsFor(conn, patchTab(current, tab.id, { meta: moved.meta }));
     }
-    // Several statements' results: the one shown is this one, moved.
+    swapResultSet(tab.id, result, moved);
+    setCellQuickLook((open) => (open === null ? null : { ...open, col: movedIndex(open.col, from, to) }));
+    return true;
+  }
+
+  // Several statements' results: the one shown is this one, changed.
+  function swapResultSet(tabId: string, result: GridResult, next: GridResult): void {
     setResultSets((prev) => {
-      const set = prev[tab.id];
+      const set = prev[tabId];
       if (set === undefined) {
         return prev;
       }
       const entries = set.entries.map((entry) =>
         entry.outcome.kind === "ok" && entry.outcome.result.source === result.source
-          ? { ...entry, outcome: { kind: "ok" as const, result: moved } }
+          ? { ...entry, outcome: { kind: "ok" as const, result: next } }
           : entry,
       );
-      return { ...prev, [tab.id]: { ...set, entries } };
+      return { ...prev, [tabId]: { ...set, entries } };
     });
-    setCellQuickLook((open) => (open === null ? null : { ...open, col: movedIndex(open.col, from, to) }));
-    return true;
+  }
+
+  // A header clicked on a query's result: the rows it returned are put in
+  // order here. Its statement isn't run again (it may be slow, or change
+  // things), so of a result cut at the row limit only the rows read are sorted.
+  async function sortQueryResult(columnIndex: number, append: boolean): Promise<void> {
+    const conn = activeConnIdRef.current;
+    const tab = currentTab();
+    const shown = store.getState();
+    const { result } = shown;
+    if (conn === null || tab === null || tab.kind !== "query" || result === null || tab.source !== result.source) {
+      return;
+    }
+    const { source } = result;
+    if (
+      sortingRef.current === source ||
+      store.isApplying() ||
+      (shown.status === "running" && shown.connId === conn) ||
+      !guardPending([source], () => void sortQueryResult(columnIndex, append))
+    ) {
+      return;
+    }
+    const sorts = cycleSort(
+      source.sorts.map(({ col, dir }) => ({ column: String(col), dir })),
+      String(source.statementColumn(columnIndex)),
+      append,
+    ).map(({ column, dir }) => ({ col: Number(column), dir }));
+    sortingRef.current = source;
+    let sorted: WindowedRowSource;
+    try {
+      sorted = await source.sorted(sorts);
+    } catch (error) {
+      notifyError(errorOf(error, t("정렬하지 못했습니다")));
+      return;
+    } finally {
+      sortingRef.current = null;
+    }
+    // The tab may have closed, run again or taken a change meanwhile.
+    const current = tabsOf(conn);
+    const owner = current?.tabs.find((entry) => entry.id === tab.id);
+    if (current === null || owner?.kind !== "query" || owner.source !== source || source.hasPending()) {
+      return;
+    }
+    const front = store.getState().result;
+    if (front?.source === source) {
+      gridHostRef.current?.keepViewOnNextResult("columns");
+    }
+    const next = store.resortResult(front?.source === source ? front : result, sorted);
+    setTabsFor(conn, patchTab(current, tab.id, { source: sorted }));
+    swapResultSet(tab.id, result, next);
+    if (result.meta.truncated && source.sorts.length === 0) {
+      notify(
+        t("가져온 {count}행 안에서만 정렬했습니다. 전체를 정렬하려면 쿼리에 ORDER BY를 쓰세요", {
+          count: source.baseRowCount.toLocaleString(uiLocale()),
+        }),
+      );
+    }
   }
 
   function currentTab(): WorkbenchTab | null {
@@ -2485,6 +2619,8 @@ export default function App() {
     if (current === null) {
       return;
     }
+    // A phone goes to the tab's own pane, even when it is in front already.
+    setPhonePane(isTypedTab(tabById(current, id)) ? "editor" : "result");
     const next = activateTab(current, id);
     if (next === current) {
       return;
@@ -2729,6 +2865,7 @@ export default function App() {
       return;
     }
     if (target.id === current.activeId) {
+      setPhonePane("editor");
       setTabsFor(conn, patchTab(current, target.id, { sql }));
       editorRef.current?.setSql(sql);
       editorRef.current?.focus();
@@ -2814,6 +2951,7 @@ export default function App() {
   function insertIntoEditor(sql: string): void {
     const tab = currentTab();
     if (tab !== null && tab.kind === "query" && editorRef.current !== null) {
+      setPhonePane("editor");
       editorRef.current.insertText(sql);
       return;
     }
@@ -3283,6 +3421,9 @@ export default function App() {
     const row = store.stageInsert();
     if (row !== null) {
       gridHostRef.current?.selectCell(row, 0);
+      if (narrow) {
+        openRowCard(row);
+      }
     }
   }
 
@@ -3435,7 +3576,9 @@ export default function App() {
     setFilterOpen((prev) => ({ ...prev, [tab.id]: true }));
   }
 
-  async function applyChanges(): Promise<void> {
+  // `asked`: the user has just seen what it writes and said yes (a phone's
+  // edit). True once the changes are in the database.
+  async function applyChanges(asked = false): Promise<boolean> {
     const editor = document.activeElement;
     if (editor instanceof HTMLInputElement && editor.classList.contains("cell-editor")) {
       // Commit an open cell edit first so ⌘S includes it.
@@ -3450,9 +3593,10 @@ export default function App() {
       store.getState().status === "running" ||
       !result.source.hasPending()
     ) {
-      return;
+      return false;
     }
-    if (alertMode === 2) {
+    // A phone asks every time: a slip of the thumb mustn't write.
+    if (!asked && (alertMode === 2 || narrow)) {
       const summary = result.source.pendingSummary();
       const ok = await confirmDialog({
         title: t("변경사항 적용"),
@@ -3466,7 +3610,7 @@ export default function App() {
         danger: summary.deletes > 0,
       });
       if (!ok) {
-        return;
+        return false;
       }
     }
     const tabId = tabsOf(conn)?.activeId ?? null;
@@ -3484,7 +3628,7 @@ export default function App() {
         if (error !== null && latest !== null && tabId !== null) {
           setTabsFor(conn, patchTab(latest, tabId, { error, errorFrom: "apply" }));
         }
-        return;
+        return false;
       }
       failed = false;
       const latest = tabsOf(conn);
@@ -3509,6 +3653,7 @@ export default function App() {
       } else {
         store.setInfo(t("변경사항을 적용했습니다"));
       }
+      return true;
     } finally {
       applyingRef.current = false;
       setApplying(false);
@@ -3520,6 +3665,281 @@ export default function App() {
         invalidateRef.current();
       }
     }
+  }
+
+  // Opens a row in a phone's card.
+  function openRowCard(row: number): void {
+    const conn = activeConnIdRef.current;
+    const tab = currentTab();
+    const result = store.getState().result;
+    if (conn === null || tab === null || result === null) {
+      return;
+    }
+    setRowCard({ tabId: tab.id, result, row, key: rowIdentity(result, row) });
+    // The columns' types and foreign keys, shown once they are in.
+    const table = tab.kind === "data" ? tab.table : result.meta.sourceTable;
+    if (table !== null && !detailCacheRef.current.has(`${conn}:${table}`)) {
+      void ensureDetail(conn, table).then(() => setRowCard((card) => (card === null ? null : { ...card })));
+    }
+  }
+
+  function canEditOnPhone(result: GridResult, row: number, col: number): boolean {
+    const { meta: rows, source } = result;
+    const column = rows.columns[col];
+    const keyed = rows.pk !== null && rows.pk.length > 0 && rows.pk.every((name) => rows.columns.includes(name));
+    const declared = resultDetail?.columns.find((entry) => entry.name === column)?.decl_type ?? null;
+    return (
+      rows.sourceTable !== null &&
+      !store.isApplying() &&
+      !source.isDeleted(row) &&
+      (source.isInserted(row) || (keyed && rows.pk?.includes(column) !== true)) &&
+      gridSpecs?.[col]?.kind !== "binary" &&
+      !isBlobPlaceholder(source.cell(row, col)) &&
+      // A counter only takes additions.
+      !(declared !== null && sqlDialect?.addsTo?.(declared) === true)
+    );
+  }
+
+  // One value changed in a phone's card: shown as the SQL it runs, asked, then
+  // written at once. A new row's values, or an edit beside others not applied
+  // yet, wait with those for the changes bar.
+  async function savePhoneEdit(row: number, col: number, value: string | null): Promise<boolean> {
+    const result = store.getState().result;
+    if (result === null || result.meta.sourceTable === null || sqlDialect === undefined) {
+      return false;
+    }
+    const { source, meta: rows } = result;
+    if (source.isInserted(row) || source.hasPending()) {
+      const staged = (await store.editCell(row, col, value)) !== null;
+      if (staged) {
+        notify(t("‘변경사항 적용’을 누르면 저장됩니다"));
+      }
+      return staged;
+    }
+    const pk = rows.pk ?? [];
+    const keys = pk.map((name) => source.cell(row, rows.columns.indexOf(name)));
+    const column = rows.columns[col];
+    const isNumber = value !== null && gridSpecs?.[col]?.kind === "number" && String(Number(value)) === value.trim();
+    const sql = buildUpdateSql(
+      rows.sourceTable ?? "",
+      [...pk, column],
+      [...keys, isNumber ? Number(value) : value],
+      pk,
+      sqlDialect,
+      [...keys, source.cell(row, col)],
+    );
+    if (sql === null) {
+      return false;
+    }
+    // Executor form: the lib target (ES2022) has no Promise.withResolvers.
+    const run = await new Promise<boolean>((answer) => setPhoneReview({ sql, answer }));
+    setPhoneReview(null);
+    if (!run) {
+      return false;
+    }
+    if (store.getState().result !== result) {
+      notify(t("행이 다시 읽혀 저장하지 않았습니다. 다시 수정하세요"));
+      return false;
+    }
+    if ((await store.editCell(row, col, value)) === null) {
+      const { info } = store.getState();
+      if (info !== null) {
+        notify(tServer(info));
+      }
+      return false;
+    }
+    if (await applyChanges(true)) {
+      notify(t("{count}행을 바꿨습니다", { count: 1 }));
+      return true;
+    }
+    // Why it failed shows over the rows, with the change to drop or try again.
+    setRowCard(null);
+    return false;
+  }
+
+  function applyPhoneFilter(conn: string, tab: DataTab, filter: FilterState): void {
+    runDataWith(conn, tab, { offset: 0, pageSize: tab.pageSize, filter, sorts: tab.sorts ?? null });
+  }
+
+  // The rows pulled down by a finger: the page is read again.
+  function showPull(distance: number, state: "pulling" | "loading"): void {
+    const strip = pullRef.current;
+    if (strip === null) {
+      return;
+    }
+    strip.parentElement?.style.setProperty("--pull", `${distance}px`);
+    strip.classList.toggle("loading", state === "loading");
+    const label = strip.querySelector("span");
+    if (label !== null) {
+      label.textContent =
+        state === "loading"
+          ? t("불러오는 중…")
+          : distance >= PULL_ENOUGH
+            ? t("놓으면 새로고침")
+            : t("당겨서 새로고침");
+    }
+  }
+
+  function endPull(refresh: boolean): void {
+    const conn = activeConnIdRef.current;
+    const tab = currentTab();
+    showPull(0, "pulling");
+    if (!refresh || conn === null || tab === null || tab.kind !== "data" || !guardPending([tab.source], () => endPull(true))) {
+      return;
+    }
+    gridHostRef.current?.keepViewOnNextResult();
+    if (runDataWith(conn, tab, dataSpecOf(tab, tab.offset, tab.pageSize))) {
+      showPull(PULL_ENOUGH, "loading");
+    }
+  }
+
+  // A pane picked at a phone's bottom. Query goes to a tab SQL is typed in,
+  // the last one used or a new one; Result to what the tab in front shows.
+  function showPhonePane(next: PhonePane): void {
+    const tab = currentTab();
+    if (next === "editor" && !isTypedTab(tab)) {
+      const typed = tabs?.tabs.filter(isTypedTab).pop();
+      if (typed !== undefined) {
+        activate(typed.id);
+      } else {
+        createNewTab();
+      }
+      return;
+    }
+    if (next === "result" && tab !== null && isTypedTab(tab) && tab.kind !== "query") {
+      const shown = tabs?.tabs.filter((entry) => !isTypedTab(entry)).pop();
+      if (shown !== undefined) {
+        activate(shown.id);
+      } else {
+        // These tabs show what they ran beside what is typed.
+        setPhonePane("editor");
+      }
+      return;
+    }
+    setPhonePane(next);
+  }
+
+  // What a held cell offers.
+  function heldItems(held: { row: number; col: number; result: GridResult }): ContextMenuItem[] {
+    const { row, col, result } = held;
+    const column = result.meta.columns[col] ?? "";
+    const value = result.source.cell(row, col);
+    return [
+      {
+        label: t("값 복사"),
+        icon: <CopyIcon size={13} />,
+        disabled: value === undefined,
+        onSelect: () => {
+          void copyText(cellToString(value) ?? "NULL", notify).then((copied) => {
+            if (copied) {
+              notify(t("복사했습니다"));
+            }
+          });
+        },
+      },
+      ...(currentTab()?.kind === "data"
+        ? [
+            {
+              label: t("이 값으로 필터"),
+              icon: <FilterIcon size={13} />,
+              disabled: value === undefined,
+              onSelect: () => quickFilter(row, col),
+            },
+          ]
+        : []),
+      ...(resultDetail?.foreign_keys.some((entry) => entry.columns.includes(column))
+        ? [{ label: t("참조 행 열기"), icon: <LinkIcon size={13} />, onSelect: () => void fkJump(row, col) }]
+        : []),
+      { label: t("행 보기"), icon: <ListIcon size={13} />, onSelect: () => openRowCard(row) },
+    ];
+  }
+
+  // The top bar's ⋯ on a phone: what the bars had no room for.
+  function phoneMoreItems(): ContextMenuItem[] {
+    const conn = activeConnIdRef.current;
+    const tab = currentTab();
+    const settingsItem: ContextMenuItem = {
+      label: t("설정"),
+      icon: <SettingsIcon size={13} />,
+      separatorBefore: true,
+      onSelect: () => setSettingsOpen(true),
+    };
+    const rowsLabel = (count: number): string => t("{count}행", { count: count.toLocaleString(uiLocale()) });
+    if (conn === null || tab === null || sqlDialect === undefined) {
+      return [settingsItem];
+    }
+    const items: ContextMenuItem[] = [];
+    if (tab.kind === "data" && dataView) {
+      items.push(
+        {
+          label: t("새 행 추가"),
+          icon: <PlusIcon size={13} />,
+          disabled: connRunning || (tab.meta?.sourceTable ?? null) === null,
+          onSelect: insertDefaultRow,
+        },
+        { label: t("보일 열 고르기"), icon: <ColumnsIcon size={13} />, onSelect: () => setColumnsPickOpen(true) },
+        {
+          label: t("한 번에 가져올 행 수"),
+          icon: <TableIcon size={13} />,
+          value: rowsLabel(tab.pageSize),
+          submenu: PAGE_SIZE_OPTIONS.map((size) => ({
+            label: rowsLabel(size),
+            checked: size === tab.pageSize,
+            onSelect: () => runDataWith(conn, tab, dataSpecOf(tab, tab.offset, size)),
+          })),
+        },
+      );
+    } else if (tab.kind === "query") {
+      items.push(
+        { label: t("모든 쿼리 실행"), icon: <PlayIcon size={13} />, disabled: connRunning, onSelect: () => run("all") },
+        { label: t("실행 계획"), icon: <LogIcon size={13} />, disabled: connRunning, onSelect: explain },
+        { label: t("SQL 정리 (Beautify)"), icon: <CodeIcon size={13} />, onSelect: () => formatCurrent("beautify") },
+        {
+          label: t("한 번에 가져올 행 수"),
+          icon: <TableIcon size={13} />,
+          value: rowsLabel(maxRows),
+          submenu: [...new Set([...LIMITS, maxRows])]
+            .sort((a, b) => a - b)
+            .map((limit) => ({
+              label: rowsLabel(limit),
+              checked: limit === maxRows,
+              onSelect: () => setSettings(saveSettings({ maxRows: limit })),
+            })),
+        },
+        {
+          label: t("결과 요약 (Peek)"),
+          icon: <SparkleIcon size={13} />,
+          checked: settings.peek,
+          onSelect: () => setSettings(saveSettings({ peek: !settings.peek })),
+        },
+      );
+    }
+    const zoom = gridZoom();
+    items.push(
+      {
+        label: t("표 크기"),
+        icon: <ZoomIcon size={13} />,
+        value: `${Math.round(zoom * 100)}%`,
+        submenu: [...new Set([...ZOOM_STEPS, zoom])]
+          .sort((a, b) => a - b)
+          .map((step) => ({
+            label: `${Math.round(step * 100)}%`,
+            checked: step === zoom,
+            onSelect: () => {
+              dragGridZoom(step);
+              keepGridZoom();
+            },
+          })),
+      },
+      {
+        label: t("결과 내보내기…"),
+        icon: <DownloadIcon size={13} />,
+        disabled: state.result === null,
+        onSelect: openExport,
+      },
+      settingsItem,
+    );
+    return items;
   }
 
   // Server-side invalidation (a structural rollback clears every result session):
@@ -5081,6 +5501,10 @@ export default function App() {
   function handleHeaderClick(columnIndex: number, event: { shiftKey: boolean }): void {
     const conn = activeConnIdRef.current;
     const tab = currentTab();
+    if (tab?.kind === "query") {
+      void sortQueryResult(columnIndex, event.shiftKey);
+      return;
+    }
     if (conn === null || !tab || tab.kind !== "data" || !tab.meta) {
       return;
     }
@@ -6132,7 +6556,8 @@ export default function App() {
       note !== null && all.indexOf(note) === index && !(chipsShown && note === tabNote),
   );
   const detailPanelOpen = activeKey !== null && detailPanels[activeKey] !== false;
-  // The Data | Structure | Index switch, which leads each view's footer.
+  // The Data | Structure | Index switch, which leads each view's footer. A
+  // phone has no Pivot and leaves indexes to a wider window.
   const tableViewTabs =
     activeDataTab !== null ? (
       <div className="view-tabs">
@@ -6148,6 +6573,9 @@ export default function App() {
           // Chart and Pivot are the Data view's rows shown another way.
           const tableView = view === "chart" || view === "pivot" ? "data" : view;
           const shown = dataView ? (analysisView ?? "data") : (activeDataTab.view ?? "data");
+          if (narrow && (view === "pivot" || view === "index") && shown !== view) {
+            return null;
+          }
           return (
             <button
               type="button"
@@ -6249,7 +6677,8 @@ export default function App() {
   useEffect(() => {
     setColumnsPickOpen(false);
   }, [tabs?.activeId, activeDataTab?.view]);
-  const filterVisible = activeDataTab !== null && (filterOpen[activeDataTab.id] ?? false);
+  // A phone shows the conditions as chips and adds one in a sheet instead.
+  const filterVisible = !narrow && activeDataTab !== null && (filterOpen[activeDataTab.id] ?? false);
   // The tab in front's error, where it belongs: a failed filter on the filter
   // row, anything else over the rows (the Message view lists its own), and
   // nothing while the app banner says the server is gone.
@@ -6342,19 +6771,58 @@ export default function App() {
         : null;
   // On a phone the workbench's panes take turns (PhoneTabs): a tab opens on
   // what it is for, its editor or its rows, and a run shows its result.
-  const narrow = useNarrowWindow();
   const [phonePane, setPhonePane] = useState<PhonePane>("editor");
   const activeTabId = activeTab?.id ?? null;
   const activeIsQuery = activeTab?.kind === "query";
+  const activeIsTyped = isTypedTab(activeTab);
   useEffect(() => {
-    setPhonePane(activeIsQuery ? "editor" : "result");
-  }, [activeTabId, activeIsQuery]);
+    setPhonePane(activeIsTyped ? "editor" : "result");
+  }, [activeTabId, activeIsTyped]);
   useEffect(() => {
     if (runningTabId !== null && runningTabId === activeTabId) {
       setPhonePane("result");
     }
   }, [runningTabId, activeTabId]);
-  const pane: PhonePane = phonePane === "editor" && !activeIsQuery ? "result" : phonePane;
+  const pane: PhonePane = phonePane === "editor" && !activeIsTyped ? "result" : phonePane;
+  // A shell or console tab types and answers in the result pane alone.
+  const shownPane: PhonePane = pane === "editor" && !activeIsQuery ? "result" : pane;
+  const { folded, toggle: toggleFold } = usePhoneFold(
+    appRef,
+    narrow && !home && !kvConn,
+    `${activeConnId}:${activeTabId}:${pane}:${paneView}`,
+  );
+  useEffect(() => {
+    if (!connRunning) {
+      showPull(0, "pulling");
+    }
+  }, [connRunning]);
+  // The card's rows read again: its row is found by its key, as an edit may
+  // have moved it. Until it is in, the card shows what it had; a row that is
+  // gone closes it.
+  useEffect(() => {
+    if (heldCell !== null && heldCell.result !== state.result) {
+      setHeldCell(null);
+    }
+    if (rowCard === null || (rowCard.tabId === activeTabId && rowCard.result === state.result)) {
+      return;
+    }
+    const { result } = state;
+    if (rowCard.tabId !== activeTabId || (result === null && !resultLoading)) {
+      setRowCard(null);
+      return;
+    }
+    if (result === null) {
+      return;
+    }
+    const settle = (): void => {
+      const row = findRow(result, rowCard.key);
+      if (row !== "loading") {
+        setRowCard(row === null ? null : { ...rowCard, result, row });
+      }
+    };
+    settle();
+    return result.source.onUpdate(settle);
+  }, [rowCard, heldCell, state.result, activeTabId, resultLoading]);
   const autoHydratedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -6409,9 +6877,23 @@ export default function App() {
 
   return (
     <>
-    <div className="app">
+    <div className="app" ref={appRef}>
       {/* Home is its own welcome page; the bar belongs to the workspace. */}
-      {!home ? (
+      {home ? null : narrow ? (
+        <PhoneBar
+          conns={conns}
+          activeId={activeConnId}
+          links={links}
+          onSwitch={(id) => void enterConn(id)}
+          onClose={(id) => void closeConn(id)}
+          onNew={() => openNewConnection()}
+          onHome={goHome}
+          onExpand={kvConn || pane === "list" ? undefined : toggleFold}
+          onMore={() => setMoreMenu({ x: 0, y: 0, anchor: document.body })}
+        >
+          {kvConn ? null : <SafeModeMenu mode={alertMode} onChange={setAlertMode} compact />}
+        </PhoneBar>
+      ) : (
         <header className="appbar surface-top" {...DRAG_REGION}>
           <BrandLogo onClick={goHome} />
           <ConnSwitcher
@@ -6460,7 +6942,7 @@ export default function App() {
             <span className="sr-only">{t("설정")}</span>
           </button>
         </header>
-      ) : null}
+      )}
       <ServerBanner />
       <OidcLoginBanner />
       <UpdateBanner />
@@ -6505,14 +6987,16 @@ export default function App() {
       ) : (
         <>
           <div className="tabbar surface-top">
+            {narrow ? null : (
             <button
               type="button"
-              className={`icon-button tabbar-side tabbar-panel${schemaOpen ? " active" : ""}`}
+              className={`icon-button tabbar-side${schemaOpen ? " active" : ""}`}
               onClick={() => setSchemaOpen((value) => !value)}
               title={withHint(schemaOpen ? t("스키마 패널 숨기기") : t("스키마 패널 표시"), shortcutHint(settings.keymap, "toggleSidebar"))}
             >
               <PanelLeftIcon size={13} />
             </button>
+            )}
             {tabs !== null ? (
               <TabStrip
                 tabs={tabs.tabs}
@@ -6580,6 +7064,8 @@ export default function App() {
               {sqlDialect?.consistencyLevels !== undefined && activeConnId !== null ? (
                 <ConsistencyMenu key={activeConnId} conn={activeConnId} levels={sqlDialect.consistencyLevels} />
               ) : null}
+              {narrow ? null : (
+              <>
               <SafeModeMenu mode={alertMode} onChange={setAlertMode} compact />
               <button
                 type="button"
@@ -6595,7 +7081,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                className={`icon-button tabbar-side tabbar-panel${consoleOpen ? " active" : ""}`}
+                className={`icon-button tabbar-side${consoleOpen ? " active" : ""}`}
                 onClick={() => setConsoleOpen(!consoleOpen)}
                 title={withHint(consoleOpen ? t("아래 콘솔 닫기") : t("아래 콘솔 열기"), shortcutHint(settings.keymap, "toggleConsole"))}
               >
@@ -6603,19 +7089,26 @@ export default function App() {
               </button>
               <button
                 type="button"
-                className={`icon-button tabbar-side tabbar-panel${detailPanelOpen ? " active" : ""}`}
+                className={`icon-button tabbar-side${detailPanelOpen ? " active" : ""}`}
                 onClick={toggleDetailPanel}
                 title={withHint(detailPanelOpen ? t("행 상세 패널 닫기") : t("행 상세 패널 열기"), shortcutHint(settings.keymap, "toggleDetail"))}
               >
                 <PanelIcon size={13} />
               </button>
+              </>
+              )}
             </div>
           </div>
+          {folded === "pinned" ? (
+            <button type="button" className="phone-unfold" aria-label={t("숨긴 줄 다시 꺼내기")} onClick={toggleFold}>
+              <ChevronDownIcon size={13} />
+            </button>
+          ) : null}
           {/* The detail column the document and search views portal into. */}
           <DetailSlotContext.Provider value={detailSlot}>
           <div
             className="workbench"
-            data-phone-pane={narrow ? pane : undefined}
+            data-phone-pane={narrow ? shownPane : undefined}
             style={
               {
                 ...(sidebarWidth === null ? {} : { "--sidebar-w": `${sidebarWidth}px` }),
@@ -6689,14 +7182,14 @@ export default function App() {
                   onOpenInEditor={pickTable}
                   onOpenStructure={(table) => openDataTab(table, { view: "structure" })}
                   onOpenOverview={openOverviewTab}
-                  onOpenDiagram={caps?.foreign_keys === false ? undefined : openDiagramTab}
+                  onOpenDiagram={narrow || caps?.foreign_keys === false ? undefined : openDiagramTab}
                   onOpenServer={openServerTab}
                   onOpenDefinition={openDefinitionTab}
                   onTogglePin={togglePin}
                   onTableAction={(action, tables) => void tableAction(action, tables)}
                   onExport={openTableExport}
                   onOpenCreateTable={() => setCreateTableOpen(true)}
-                  onImport={(format) => openImport(format, null)}
+                  onImport={narrow ? undefined : (format) => openImport(format, null)}
                   onOpenSql={openSqlTab}
                   onOpenUsers={() => setUserMgrOpen(true)}
                   onSwitchDatabase={serverConn ? (x, y) => void openDbMenu(x, y) : undefined}
@@ -6784,6 +7277,17 @@ export default function App() {
                         aiComplete={aiComplete}
                       />
                       {/* What acts on the editor lives with it. */}
+                      {narrow && keyboardOpen && !aiEditOpen ? (
+                        <PhoneSqlKeys
+                          schema={schemaMap}
+                          sql={activeTab.sql}
+                          dialect={sqlDialect}
+                          running={connRunning}
+                          onKey={(text, word) => editorRef.current?.typeKey(text, word)}
+                          onRun={() => run()}
+                          onStop={() => void stopRun()}
+                        />
+                      ) : (
                       <div className="editor-bar">
                         <button
                           type="button"
@@ -6865,6 +7369,7 @@ export default function App() {
                           onExplain={explain}
                         />
                       </div>
+                      )}
                     </div>
                     <div
                       className={splitSide === "right" ? "v-splitter" : "h-splitter"}
@@ -7084,6 +7589,7 @@ export default function App() {
                       {activeDataTab && activeConnId !== null && (activeDataTab.view ?? "data") === "data" ? (
                         <div className="data-toolbar surface-bars">
                               <DataTabToolbar
+                                phone={narrow}
                                 tab={activeDataTab}
                                 viewTabs={tableViewTabs}
                                 total={totalOf(activeConnId, activeDataTab)}
@@ -7094,10 +7600,10 @@ export default function App() {
                                 loading={resultLoading}
                                 counting={countingTabId === activeDataTab.id}
                                 progress={stepTask?.tabId === activeDataTab.id ? stepTask : null}
-                                filterOpen={filterVisible}
+                                filterOpen={narrow ? (activeDataTab.filter?.rows.some(inEffect) ?? false) : filterVisible}
                                 columnsOpen={columnsPickOpen}
                                 columnsPicker={
-                                  columnsPickOpen ? (
+                                  columnsPickOpen && !narrow ? (
                                     <ColumnPicker
                                       columns={columnEntries}
                                       onToggle={toggleColumn}
@@ -7120,7 +7626,9 @@ export default function App() {
                                   )
                                 }
                                 onToggleFilter={() => {
-                                  if (filterVisible) {
+                                  if (narrow) {
+                                    setPhoneFilter(true);
+                                  } else if (filterVisible) {
                                     setFilterOpen((prev) => ({ ...prev, [activeDataTab.id]: false }));
                                   } else {
                                     openFilterBar();
@@ -7258,6 +7766,12 @@ export default function App() {
                         />
                       ) : null}
                       </Collapse>
+                      {narrow && dataView && activeDataTab !== null && activeConnId !== null ? (
+                        <PhoneFilterChips
+                          filter={activeDataTab.filter ?? EMPTY_FILTER}
+                          onApply={(next) => applyPhoneFilter(activeConnId, activeDataTab, next)}
+                        />
+                      ) : null}
                       {/* Several statements' results: one segment each, the
                           one shown marked, so it's plain which result this is. */}
                       {!dataView && chipsShown && resultChips !== null ? (
@@ -7298,8 +7812,26 @@ export default function App() {
                       ) : null}
                       <div className="result-body" ref={resultBodyRef}>
                         <div className={`result-layer grid-layer${paneView === "grid" ? "" : " hidden"}${staleRows ? " stale" : ""}`}>
+                          {narrow ? (
+                            <div className="phone-pull" ref={pullRef} aria-hidden="true">
+                              <RefreshIcon size={12} />
+                              <span />
+                            </div>
+                          ) : null}
                           <GridHost
                             ref={gridHostRef}
+                            touch={
+                              narrow
+                                ? {
+                                    onOpen: openRowCard,
+                                    onHold: (row, col) =>
+                                      state.result === null ? undefined : setHeldCell({ row, col, result: state.result }),
+                                    canPull: () => dataView && !connRunning,
+                                    onPull: (distance) => showPull(distance, "pulling"),
+                                    onPullEnd: endPull,
+                                  }
+                                : null
+                            }
                             result={state.result}
                             awaitingRows={resultLoading}
                             widthsKey={
@@ -7310,7 +7842,7 @@ export default function App() {
                                 : null
                             }
                             sortColumns={sortIndicators}
-                            onHeaderClick={activeDataTab ? handleHeaderClick : undefined}
+                            onHeaderClick={activeDataTab !== null || activeQueryTab !== null ? handleHeaderClick : undefined}
                             onColumnMove={moveGridColumn}
                             onSelectionChange={handleSelectionChange}
                             onCellContextMenu={handleCellContextMenu}
@@ -7338,9 +7870,11 @@ export default function App() {
                             </LoadingState>
                           ) : activeTab?.kind === "data" ? null : (
                             <div className="grid-empty">
-                              {meta
-                                ? t("쿼리를 실행하세요 ({key})", { key: shortcutHint(settings.keymap, "run") })
-                                : t("연결 또는 파일 열기로 시작하세요")}
+                              {!meta
+                                ? t("연결 또는 파일 열기로 시작하세요")
+                                : narrow
+                                  ? t("쿼리를 실행하면 여기에 결과가 나옵니다")
+                                  : t("쿼리를 실행하세요 ({key})", { key: shortcutHint(settings.keymap, "run") })}
                             </div>
                           )}
                         </div>
@@ -7425,7 +7959,10 @@ export default function App() {
                                 {tServer(note)}
                               </div>
                             ))}
-                            {statementMessages.length === 0 && state.error === null && messageNotes.length === 0 ? (
+                            {narrow && activeConnId !== null ? (
+                              // The console, which has no pane of its own there.
+                              <ConsolePanel conn={activeConnId} height={null} />
+                            ) : statementMessages.length === 0 && state.error === null && messageNotes.length === 0 ? (
                               <div className="message-empty">{t("메시지가 없습니다")}</div>
                             ) : null}
                           </div>
@@ -7481,6 +8018,7 @@ export default function App() {
                       {/* Under the result, as the Data view's footer is (CSS order). */}
                       {activeQueryTab !== null ? (
                         <ResultBar
+                          phone={narrow}
                           view={paneView}
                           planAvailable={planAvailable}
                           shown={shownResult}
@@ -7505,7 +8043,7 @@ export default function App() {
                   )}
                 </div>
               </div>
-              {(consoleOpen || (narrow && pane === "console")) && activeConnId !== null ? (
+              {consoleOpen && !narrow && activeConnId !== null ? (
                 <>
                   <div
                     className="console-splitter"
@@ -7571,7 +8109,7 @@ export default function App() {
               </>
             ) : null}
           </div>
-          {narrow ? <PhoneTabs pane={pane} editor={activeIsQuery} onPane={setPhonePane} /> : null}
+          {narrow && !keyboardOpen ? <PhoneTabs pane={pane} onPane={showPhonePane} /> : null}
           </DetailSlotContext.Provider>
         </>
       )}
@@ -7678,12 +8216,81 @@ export default function App() {
           onClose={() => setDbMenu(null)}
         />
       ) : null}
-      {moreMenu !== null ? (
+      {rowCard !== null && rowCard.tabId === activeTabId ? (
+        <PhoneRowCard
+          title={activeDataTab?.table ?? rowCard.result.meta.sourceTable ?? t("행 상세")}
+          source={rowCard.result.source}
+          columns={rowCard.result.meta.columns}
+          row={rowCard.row}
+          offset={activeDataTab?.offset ?? 0}
+          total={
+            (activeDataTab !== null && activeConnId !== null ? totalOf(activeConnId, activeDataTab)?.rows : undefined) ??
+            (activeDataTab?.offset ?? 0) + rowCard.result.source.rowCount
+          }
+          specs={gridSpecs}
+          types={new Map((resultDetail?.columns ?? []).map((column) => [column.name.toLowerCase(), column.decl_type]))}
+          canEdit={(col) => rowCard.result === state.result && canEditOnPhone(rowCard.result, rowCard.row, col)}
+          linked={new Set(resultDetail?.foreign_keys.flatMap((entry) => entry.columns) ?? [])}
+          onOpenReference={(col) => {
+            setRowCard(null);
+            void fkJump(rowCard.row, col);
+          }}
+          onStep={openRowCard}
+          onSave={(col, value) => savePhoneEdit(rowCard.row, col, value)}
+          onNotify={notify}
+          onClose={() => setRowCard(null)}
+        />
+      ) : null}
+      {phoneReview !== null ? (
+        <PhoneReview
+          sql={phoneReview.sql}
+          onRun={() => phoneReview.answer(true)}
+          onClose={() => phoneReview.answer(false)}
+        />
+      ) : null}
+      {heldCell !== null && heldCell.result === state.result ? (
+        <PhoneMenu
+          title={heldCell.result.meta.columns[heldCell.col]}
+          lead={
+            <div className="phone-lead-value mono">
+              {cellToString(heldCell.result.source.cell(heldCell.row, heldCell.col)) ?? "NULL"}
+            </div>
+          }
+          items={heldItems(heldCell)}
+          onClose={() => setHeldCell(null)}
+        />
+      ) : null}
+      {narrow && phoneFilter && activeDataTab !== null && activeConnId !== null ? (
+        <PhoneFilterSheet
+          columns={dataMeta?.columns ?? EMPTY_TABLES}
+          filter={activeDataTab.filter ?? EMPTY_FILTER}
+          ops={sqlDialect?.filterOps}
+          allowFilteringClause={sqlDialect?.allowFilteringClause}
+          onApply={(next) => applyPhoneFilter(activeConnId, activeDataTab, next)}
+          onClose={() => setPhoneFilter(false)}
+        />
+      ) : null}
+      {narrow && columnsPickOpen ? (
+        <PhoneSheet title={t("보일 열 고르기")} onClose={() => setColumnsPickOpen(false)}>
+          <ColumnPicker
+            columns={columnEntries}
+            onToggle={toggleColumn}
+            onMove={moveColumn}
+            onAll={resetColumns}
+            onReset={resetColumns}
+            onClose={() => setColumnsPickOpen(false)}
+          />
+        </PhoneSheet>
+      ) : null}
+      {moreMenu !== null && narrow && !documentConn && !searchConn ? (
+        <PhoneMenu title={t("더 보기")} items={phoneMoreItems()} onClose={() => setMoreMenu(null)} />
+      ) : moreMenu !== null ? (
         <ContextMenu
           x={moreMenu.x}
           y={moreMenu.y}
           anchor={moreMenu.anchor}
-          items={searchConn ? [
+          title={t("더 보기")}
+          items={(searchConn ? [
             { label: t("새 콘솔 탭"), onSelect: () => openSearchConsoleTab() },
             { label: t("서버 정보"), onSelect: openServerTab },
             { label: t("클러스터"), onSelect: openSearchClusterTab },
@@ -7735,7 +8342,9 @@ export default function App() {
               disabled: meta === null,
               onSelect: () => setDumpTab("restore"),
             },
-          ]}
+          ]).concat(
+            narrow ? [{ label: t("설정"), separatorBefore: true, onSelect: () => setSettingsOpen(true) }] : [],
+          )}
           onClose={() => setMoreMenu(null)}
         />
       ) : null}

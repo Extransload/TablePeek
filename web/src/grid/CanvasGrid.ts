@@ -13,18 +13,32 @@ import { reducedMotion } from "../motion";
 import { moveItem, movedIndex } from "./columnMove";
 import { toNumber } from "../chartData";
 import { tidyNumberText } from "../rowOps";
+import { isNarrowWindow } from "../dock";
+import { watchTouch } from "./touch";
+import { dragGridZoom, gridZoom, keepGridZoom } from "./zoom";
 
 // Sizes at the default system font size (12px); scaled by syncScale().
 const BASE_FONT_PX = 12;
 const BASE_ROW_H = 26;
 const BASE_HEADER_H = 28;
+// On a phone (dock.ts): rows a finger can hit, letters a size up, and no row
+// numbers, whose room goes to the first column, pinned at the left.
+const PHONE_ROW_H = 37;
+const PHONE_HEADER_H = 33;
+const PHONE_FONT_UP = 1;
+// A first column wider than this much of the grid scrolls with the others.
+const PIN_MAX = 0.4;
+let PHONE = false;
 let ROW_H = BASE_ROW_H;
 let HEADER_H = BASE_HEADER_H;
 const GUTTER_MIN = 48;
-const CELL_PAD = 8;
+const BASE_CELL_PAD = 8;
+let CELL_PAD = BASE_CELL_PAD;
 const COL_DEFAULT = 150;
-const COL_MIN = 48;
-const COL_MAX = 800;
+const BASE_COL_MIN = 48;
+const BASE_COL_MAX = 800;
+let COL_MIN = BASE_COL_MIN;
+let COL_MAX = BASE_COL_MAX;
 // A new result's columns fit their contents up to this; longer values end in
 // an ellipsis until the column is widened.
 const FIT_MAX = 360;
@@ -42,20 +56,29 @@ let SCALE = 0;
 let FAMILY = "";
 
 function syncScale(): void {
-  const { gridSize: size, grid: family } = drawnFonts(drawnSettings());
+  const { gridSize, grid: family } = drawnFonts(drawnSettings());
+  const phone = isNarrowWindow();
+  const zoom = phone ? gridZoom() : 1;
+  const size = Math.round((gridSize + (phone ? PHONE_FONT_UP : 0)) * zoom * 100) / 100;
   const scale = size / BASE_FONT_PX;
-  if (scale === SCALE && family === FAMILY) {
+  if (scale === SCALE && family === FAMILY && phone === PHONE) {
     return;
   }
   SCALE = scale;
   FAMILY = family;
-  ROW_H = Math.round(BASE_ROW_H * scale);
-  HEADER_H = Math.round(BASE_HEADER_H * scale);
+  PHONE = phone;
+  ROW_H = Math.round((phone ? PHONE_ROW_H : BASE_ROW_H) * scale);
+  HEADER_H = Math.round((phone ? PHONE_HEADER_H : BASE_HEADER_H) * scale);
+  // What a cell holds besides its text follows the zoom too, so that text
+  // which fits its column fits at any size.
+  CELL_PAD = BASE_CELL_PAD * zoom;
+  ACCESSORY_W = BASE_ACCESSORY_W * zoom;
+  SORT_W = BASE_SORT_W * zoom;
+  COL_MIN = BASE_COL_MIN * zoom;
+  COL_MAX = BASE_COL_MAX * zoom;
   FONT = `${size}px ${family}`;
   FONT_HEADER = `600 ${size}px ${family}`;
 }
-
-syncScale();
 
 export function gridRowH(): number {
   syncScale();
@@ -68,9 +91,13 @@ export function gridHeaderH(): number {
 }
 // Room at a cell's right for its button: ⌃⌄ (a list, a date picker) or →
 // (a foreign key's row).
-const ACCESSORY_W = 16;
+const BASE_ACCESSORY_W = 16;
+let ACCESSORY_W = BASE_ACCESSORY_W;
 // Room a header keeps beside its name for the sort arrow.
-const SORT_W = 14;
+const BASE_SORT_W = 14;
+let SORT_W = BASE_SORT_W;
+
+syncScale();
 // A cell tag's padding inside its pill, and the gap before the value.
 const BADGE_PAD = 5;
 const BADGE_GAP = 6;
@@ -82,6 +109,8 @@ const FIT_ICON =
 // How long a grid awaiting new rows keeps its last frame: --loading-delay in
 // styles.css, after which the loading state takes over.
 const HOLD_MS = 200;
+// How long the size two fingers left the table at stays shown.
+const ZOOM_BADGE_MS = 700;
 const MENU_MAX_H = 240;
 const MENU_MAX_ITEMS = 300;
 
@@ -244,6 +273,18 @@ interface EditState {
   typed: boolean;
 }
 
+// What a finger does on a grid of rows (a phone). The rows are only read
+// there: a tap opens one, and a held press asks for a cell's menu. A tap on a
+// header sorts and a held one picks its column up, as a mouse does (the
+// header click and column move handlers).
+export interface GridTouch {
+  onOpen(row: number): void;
+  onHold(row: number, col: number): void;
+  canPull(): boolean;
+  onPull(distance: number): void;
+  onPullEnd(refresh: boolean): void;
+}
+
 // The text the last single-cell copy put on the clipboard (from any grid):
 // pasted back, it stays one value even with line breaks in it.
 let lastCellCopy: string | null = null;
@@ -330,12 +371,13 @@ export class CanvasGrid {
   // first rows are in.
   private autoFit = false;
   // Where this source's hand-set column widths are remembered (a table's), or
-  // null for results that keep none; and the columns that came with one, which
-  // the opening fit leaves as they are.
+  // null for results that keep none; and the columns that came with one or
+  // were given one since, which fitting leaves as they are.
   private widthsKey: string | null = null;
   private readonly storedCols = new Set<number>();
   private layoutListener: (() => void) | null = null;
   private keyMoveListener: ((row: number) => void) | null = null;
+  private stopTouch: (() => void) | null = null;
 
   private rafId = 0;
   // How the corner button sizes columns: a table's opening fit, unless the
@@ -353,7 +395,15 @@ export class CanvasGrid {
   private keepViewOnce: "all" | "columns" | null = null;
   // The system font scale and the font this grid was last laid out with.
   private scaleSeen = SCALE;
+  private rowSeen = ROW_H;
   private fontSeen = FONT;
+  // Two fingers sizing the table: the columns as they were, and what lay
+  // between the fingers, which stays there: how many rows down, and how far
+  // into which column.
+  private pinching: { widths: number[]; scale: number; zoom: number; rows: number; col: number; into: number } | null =
+    null;
+  private readonly zoomBadge: HTMLDivElement;
+  private zoomTimer = 0;
   // The header's and row numbers' fill: the theme's, unless the page is
   // translucent, where settings.ts sets --grid-head-bg to the main area's
   // colour (styles.css, "Translucent page"); floating surfaces unset it.
@@ -363,6 +413,7 @@ export class CanvasGrid {
     this.host = host;
     syncScale();
     this.scaleSeen = SCALE;
+    this.rowSeen = ROW_H;
     this.fontSeen = FONT;
     this.headFill = getComputedStyle(host).getPropertyValue("--grid-head-bg").trim() || palette.head;
 
@@ -402,6 +453,11 @@ export class CanvasGrid {
     fitButton.hidden = true;
     fitButton.addEventListener("click", this.onFitClick);
     host.appendChild(fitButton);
+
+    this.zoomBadge = document.createElement("div");
+    this.zoomBadge.className = "grid-zoom-badge";
+    this.zoomBadge.hidden = true;
+    host.appendChild(this.zoomBadge);
 
     const ctx = canvas.getContext("2d");
     if (!ctx) {
@@ -455,30 +511,94 @@ export class CanvasGrid {
     }
     if (this.scaleSeen !== SCALE) {
       const ratio = SCALE / this.scaleSeen;
-      this.scaleSeen = SCALE;
       if (this.editor) {
         this.cancelEdit();
       }
       // Its springs were set for the old widths.
       this.finishCarry();
       // The same rows and columns stay in view.
-      const top = this.scroller.scrollTop * ratio;
-      const left = this.scroller.scrollLeft * ratio;
-      this.charW = 0;
-      this.widths = this.widths.map((width) => clamp(Math.round(width * ratio), COL_MIN, COL_MAX));
-      this.gutterW = this.gutterFor(this.knownRowCount);
-      this.placeFitButton();
-      this.rebuildOffsets();
+      const top = this.virtualScrollY() * (ROW_H / this.rowSeen);
+      const left = this.virtualScrollX() * ratio;
+      this.takeScale(this.widths, ratio);
       // A held frame stays until its hold ends (endHold sizes the grid then).
       if (this.holdUntil === 0) {
         this.updateSizer();
         this.resizeSurface();
-        this.scroller.scrollTop = Math.round(top);
-        this.scroller.scrollLeft = Math.round(left);
+        this.scrollToVirtual(left, top);
       }
     }
     this.scroller.style.background = scrollerBackground();
     this.schedulePaint();
+  }
+
+  // Lays the columns out at the current scale, `ratio` times `widths`.
+  private takeScale(widths: number[], ratio: number): void {
+    this.scaleSeen = SCALE;
+    this.rowSeen = ROW_H;
+    this.fontSeen = FONT;
+    this.charW = 0;
+    this.widths = widths.map((width) => Math.round(clamp(width * ratio, COL_MIN, COL_MAX)));
+    this.gutterW = this.gutterFor(this.knownRowCount);
+    this.placeFitButton();
+    this.rebuildOffsets();
+  }
+
+  private scrollToVirtual(left: number, top: number): void {
+    this.scroller.scrollTop = Math.round(Math.max(0, top) / this.scaleY());
+    this.scroller.scrollLeft = Math.round(Math.max(0, left) / this.scaleX());
+  }
+
+  private pinchStart(x: number, y: number): void {
+    if (this.source === null || this.widths.length === 0) {
+      return;
+    }
+    this.finishCarry();
+    const p = this.localPos({ clientX: x, clientY: y });
+    const across = Math.max(0, p.x - this.gutterW + this.virtualScrollX());
+    const next = this.offsets.findIndex((offset) => offset > across);
+    const col = next === -1 ? this.widths.length - 1 : next - 1;
+    this.pinching = {
+      widths: this.widths,
+      scale: SCALE,
+      zoom: gridZoom(),
+      rows: (this.virtualScrollY() + Math.max(0, p.y - HEADER_H)) / ROW_H,
+      col,
+      into: (across - this.offsets[col]) / this.widths[col],
+    };
+  }
+
+  private pinch(ratio: number, x: number, y: number): void {
+    const from = this.pinching;
+    if (from === null || this.source === null || from.widths.length !== this.widths.length) {
+      return;
+    }
+    dragGridZoom(from.zoom * ratio);
+    syncScale();
+    if (this.scaleSeen !== SCALE) {
+      // From the widths it began with: rounding would add up step by step.
+      this.takeScale(from.widths, SCALE / from.scale);
+      this.updateSizer();
+    }
+    const p = this.localPos({ clientX: x, clientY: y });
+    this.scrollToVirtual(
+      this.offsets[from.col] + from.into * this.widths[from.col] - (p.x - this.gutterW),
+      from.rows * ROW_H - Math.max(0, p.y - HEADER_H),
+    );
+    this.zoomBadge.textContent = `${Math.round(gridZoom() * 100)}%`;
+    this.zoomBadge.hidden = false;
+    this.schedulePaint();
+  }
+
+  private pinchEnd(): void {
+    if (this.pinching === null) {
+      return;
+    }
+    this.pinching = null;
+    window.clearTimeout(this.zoomTimer);
+    this.zoomTimer = window.setTimeout(() => {
+      this.zoomBadge.hidden = true;
+    }, ZOOM_BADGE_MS);
+    keepGridZoom();
   }
 
   setQuickLookHandler(handler: ((row: number, col: number) => void) | null): void {
@@ -487,6 +607,63 @@ export class CanvasGrid {
 
   setCellQuickLookHandler(handler: ((row: number, col: number) => void) | null): void {
     this.cellQuickLook = handler;
+  }
+
+  setTouch(handlers: GridTouch | null): void {
+    this.stopTouch?.();
+    this.stopTouch =
+      handlers === null
+        ? null
+        : watchTouch(this.canvas, this.scroller, {
+            tap: (x, y) => {
+              const p = this.localPos({ clientX: x, clientY: y });
+              if (p.y < HEADER_H) {
+                const col = this.hitCol(p.x);
+                if (col !== null) {
+                  this.headerClick?.(col, { shiftKey: false });
+                }
+                return;
+              }
+              const row = this.hitRow(p.y);
+              if (row !== null) {
+                this.markRow(row);
+                handlers.onOpen(row);
+              }
+            },
+            hold: (x, y, pointerId) => {
+              const p = this.localPos({ clientX: x, clientY: y });
+              const col = this.hitCol(p.x);
+              if (p.y < HEADER_H) {
+                if (col === null || this.columnMover === null) {
+                  return false;
+                }
+                const pinned = this.pinnedW() > 0 && col === 0;
+                this.pickUp(col, pointerId, p.x - this.gutterW - (pinned ? 0 : this.offsets[col] - this.virtualScrollX()), x);
+                return true;
+              }
+              const row = this.hitRow(p.y);
+              if (row !== null && col !== null) {
+                this.markRow(row);
+                handlers.onHold(row, col);
+              }
+              return false;
+            },
+            canPull: () => handlers.canPull(),
+            pull: (distance) => handlers.onPull(distance),
+            pullEnd: (refresh) => handlers.onPullEnd(refresh),
+            pinchStart: (x, y) => this.pinchStart(x, y),
+            pinch: (ratio, x, y) => this.pinch(ratio, x, y),
+            pinchEnd: () => this.pinchEnd(),
+          });
+  }
+
+  // The row a finger picked, marked without taking the keys.
+  private markRow(row: number): void {
+    this.selMode = "row";
+    this.anchor = { row, col: 0 };
+    this.cursor = { row, col: 0 };
+    this.notifySelection();
+    this.schedulePaint();
   }
 
   // What each column is (type, key, foreign key), by column index.
@@ -577,6 +754,9 @@ export class CanvasGrid {
       this.applyStoredWidths();
       this.autoFit = true;
     }
+    if (keep === "columns") {
+      this.widenToContents();
+    }
     this.knownRowCount = rowCount;
     this.gutterW = this.gutterFor(rowCount);
     this.placeFitButton();
@@ -634,6 +814,22 @@ export class CanvasGrid {
     this.schedulePaint();
   }
 
+  // Sorting can bring up longer values than the columns were fitted to: they
+  // widen for them, but for those set by hand. Only for rows already here (a
+  // query's, sorted by the page); a table's keep still while theirs load.
+  private widenToContents(): void {
+    const src = this.source;
+    if (src === null || src.rowCount === 0 || src.cell(0, 0) === undefined) {
+      return;
+    }
+    const cap = Math.round(this.fitPolicy.cap * SCALE);
+    for (let c = 0; c < this.widths.length; c++) {
+      if (!this.storedCols.has(c)) {
+        this.widths[c] = Math.max(this.widths[c], this.fitWidth(c, cap));
+      }
+    }
+  }
+
   // The widths the source's table remembers, over the defaults just set.
   private applyStoredWidths(): void {
     this.storedCols.clear();
@@ -654,11 +850,13 @@ export class CanvasGrid {
   // A width the user gave a column, kept for its table.
   private rememberWidth(col: number): void {
     const src = this.source;
-    if (src === null || this.widthsKey === null || col >= src.columns.length) {
+    if (src === null || col >= src.columns.length) {
       return;
     }
-    saveColumnWidth(this.widthsKey, src.columns[col], this.widths[col] / SCALE);
     this.storedCols.add(col);
+    if (this.widthsKey !== null) {
+      saveColumnWidth(this.widthsKey, src.columns[col], this.widths[col] / SCALE);
+    }
   }
 
   private readonly onFitClick = (): void => {
@@ -677,7 +875,7 @@ export class CanvasGrid {
   // The corner button covers the row-number column's header cell.
   private placeFitButton(): void {
     // Kept through a hold, so it doesn't blink on a table switch.
-    this.fitButton.hidden = this.source === null && this.holdUntil === 0;
+    this.fitButton.hidden = PHONE || (this.source === null && this.holdUntil === 0);
     this.fitButton.style.width = `${this.gutterW}px`;
     this.fitButton.style.height = `${HEADER_H}px`;
   }
@@ -825,6 +1023,8 @@ export class CanvasGrid {
     this.stopAutoScroll();
     this.finishCarry();
     window.clearTimeout(this.holdTimer);
+    window.clearTimeout(this.zoomTimer);
+    this.setTouch(null);
     if (this.editor) {
       this.cancelEdit();
     }
@@ -858,7 +1058,17 @@ export class CanvasGrid {
     this.host.innerHTML = "";
   }
 
+  // The first column's width while it stays put at the left (a phone), else 0.
+  // It gives way while a column is carried, which may be for its place.
+  private pinnedW(): number {
+    const width = PHONE && this.carry === null ? (this.widths[0] ?? 0) : 0;
+    return this.widths.length > 1 && width <= this.viewW * PIN_MAX ? width : 0;
+  }
+
   private gutterFor(rowCount: number): number {
+    if (PHONE) {
+      return 0;
+    }
     return Math.round(Math.max(GUTTER_MIN, String(Math.max(1, rowCount)).length * 8 + 24) * SCALE);
   }
 
@@ -1270,6 +1480,10 @@ export class CanvasGrid {
       ctx.globalAlpha = 1;
     }
     this.paintColumns(frame, cols, leftOf);
+    const pinned = this.pinnedW();
+    if (pinned > 0) {
+      this.paintPinned(frame, pinned);
+    }
 
     ctx.save();
     ctx.beginPath();
@@ -1337,6 +1551,22 @@ export class CanvasGrid {
     if (carry !== null) {
       this.paintCarried(frame, carry, leftOf);
     }
+  }
+
+  // The first column over the others, which scroll by under it.
+  private paintPinned(f: PaintFrame, width: number): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(f.gutterW, 0, width, f.h);
+    ctx.clip();
+    ctx.clearRect(f.gutterW, 0, width, f.h);
+    ctx.fillStyle = this.headFill;
+    ctx.fillRect(f.gutterW, HEADER_H, width, f.contentH);
+    this.paintColumns(f, [0], () => f.virtualX);
+    ctx.fillStyle = palette.line;
+    ctx.fillRect(f.gutterW + width - 1, 0, 1, f.h);
+    ctx.restore();
   }
 
   // The cells and headers of `cols`, each at `leftOf` its index (content
@@ -1732,6 +1962,9 @@ export class CanvasGrid {
     const n = this.widths.length;
     if (n === 0 || localX < this.gutterW) {
       return null;
+    }
+    if (localX < this.gutterW + this.pinnedW()) {
+      return 0;
     }
     const vx = localX - this.gutterW + this.virtualScrollX();
     let lo = 0;
@@ -2420,6 +2653,10 @@ export class CanvasGrid {
     if (!src || e.button !== 0 || (IS_MAC && e.ctrlKey)) {
       return;
     }
+    // Rows are tapped, held and scrolled there (setTouch), never selected.
+    if (this.stopTouch !== null) {
+      return;
+    }
     // Read the point first, and focus without scrolling: a grid only partly
     // in view (Structure) must not move under the pointer.
     const p = this.localPos(e);
@@ -2517,13 +2754,13 @@ export class CanvasGrid {
   };
 
   private readonly onPointerMove = (e: PointerEvent): void => {
-    if (!this.source) {
-      return;
-    }
     const carry = this.carry;
     if (carry !== null && carry.pointerId === e.pointerId) {
       // The next frame moves it there (carryTick), edge scrolling included.
       carry.clientX = e.clientX;
+      return;
+    }
+    if (!this.source || this.stopTouch !== null) {
       return;
     }
     const pending = this.pendingCarry;

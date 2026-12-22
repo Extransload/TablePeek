@@ -53,7 +53,7 @@ interface ConnSwitcherProps {
 }
 
 // The server names the demo in Korean; show it in the UI language.
-function connLabel(conn: ConnSummary): string {
+export function connLabel(conn: ConnSummary): string {
   return conn.demo ? t("데모 데이터베이스") : conn.label;
 }
 

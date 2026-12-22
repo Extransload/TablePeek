@@ -11,9 +11,12 @@ import {
   type GridEditHandlers,
   type GridPeek,
   type GridSelection,
+  type GridTouch,
   type SelectedRows,
   type SortIndicator,
 } from "../grid/CanvasGrid";
+import { useNarrowWindow } from "../dock";
+import { useGridZoom } from "../grid/zoom";
 import { isDateKind, type GridColumnSpec } from "../grid/columns";
 import type { RowSource } from "../grid/rowSource";
 import { DatePicker } from "./DatePicker";
@@ -63,6 +66,8 @@ export interface TableGridProps {
   onCellQuickLook?(row: number, col: number): void;
   // The → of a foreign key cell.
   onLink?(row: number, col: number): void;
+  // What a finger does on the rows (a phone); absent, it acts as a mouse does.
+  touch?: GridTouch | null;
   // Called once with the new grid, for wiring a view adds of its own.
   onReady?(grid: CanvasGrid): () => void;
   themeKey?: string;
@@ -223,14 +228,33 @@ export const TableGrid = forwardRef<TableGridHandle, TableGridProps>(function Ta
     );
   }, [hasColumnMove]);
 
+  const hasTouch = props.touch !== null && props.touch !== undefined;
+  useLayoutEffect(() => {
+    gridRef.current?.setTouch(
+      hasTouch
+        ? {
+            onOpen: (row) => propsRef.current.touch?.onOpen(row),
+            onHold: (row, col) => propsRef.current.touch?.onHold(row, col),
+            canPull: () => propsRef.current.touch?.canPull() ?? false,
+            onPull: (distance) => propsRef.current.touch?.onPull(distance),
+            onPullEnd: (refresh) => propsRef.current.touch?.onPullEnd(refresh),
+          }
+        : null,
+    );
+  }, [hasTouch]);
+
   const sortsKey = JSON.stringify(props.sortColumns ?? null);
   useLayoutEffect(() => {
     gridRef.current?.setSortColumns(props.sortColumns ?? null);
   }, [sortsKey]);
 
+  // A window turned narrow or wide has the other size of rows (CanvasGrid),
+  // and a phone's follow the size its tables are set to.
+  const narrow = useNarrowWindow();
+  const zoom = useGridZoom();
   useLayoutEffect(() => {
     gridRef.current?.refreshTheme();
-  }, [props.themeKey]);
+  }, [props.themeKey, narrow, zoom]);
 
   useImperativeHandle(
     ref,

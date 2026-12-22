@@ -4936,44 +4936,13 @@ html.settings-docked :is(.modal-backdrop, .palette-backdrop) > * {
   animation: tablepeek-sheet-in var(--motion-spring) var(--ease-spring) backwards;
 }
 
-/* Phone layout. At 640px wide or less (dock.ts, useNarrowWindow) the
+/* Phone layout. At 640px wide or less, or on a phone's screen held sideways
+   (dock.ts, useNarrowWindow; every phone rule here asks the same), the
    workbench shows one pane at a time, the one PhoneTabs picks at the bottom
-   (data-phone-pane); the panels' toggles, drag edges and key hints give way,
-   and the editor bar's buttons keep their icons only. */
-.phone-tabs {
-  display: grid;
-  flex: none;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  height: 56px;
-  border-top: 1px solid var(--line-soft);
-  background: var(--panel);
-}
-
-.phone-tabs button {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 100%;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  color: var(--muted);
-  font-size: calc(11px * var(--ui-scale, 1));
-}
-
-.phone-tabs button.active {
-  color: var(--accent);
-}
-
-.phone-tabs button:disabled {
-  opacity: 0.4;
-}
-
-@media (max-width: 640px) {
-  .tabbar-panel,
+   (data-phone-pane); the drag edges and key hints give way, and the editor
+   bar's buttons keep their icons only. How its bars, sheets and controls
+   look is at the end of this file ("Phone"). */
+@media (max-width: 640px), (pointer: coarse) and (max-device-height: 500px) {
   .sidebar-splitter,
   .console-splitter,
   .h-splitter,
@@ -4990,8 +4959,6 @@ html.settings-docked :is(.modal-backdrop, .palette-backdrop) > * {
 
 .workbench[data-phone-pane="list"] .workbench-stack,
 .workbench[data-phone-pane]:not([data-phone-pane="list"]) .schema-sidebar,
-.workbench[data-phone-pane]:not([data-phone-pane="console"]) .console-panel,
-.workbench[data-phone-pane="console"] .workbench-main,
 .workbench[data-phone-pane="editor"] .result-pane,
 .workbench[data-phone-pane="result"] .editor-pane {
   display: none;
@@ -5003,9 +4970,8 @@ html.settings-docked :is(.modal-backdrop, .palette-backdrop) > * {
   border-right: 0;
 }
 
-/* The panes' own sizes (dragged splits, a saved console height) are for
-   panes side by side. */
-.workbench[data-phone-pane] :is(.editor-pane, .result-pane, .console-panel) {
+/* The panes' own sizes (dragged splits) are for panes side by side. */
+.workbench[data-phone-pane] :is(.editor-pane, .result-pane) {
   flex: 1 1 auto !important;
   height: auto !important;
   max-height: none;
@@ -6946,7 +6912,7 @@ button.cm-tunnel.active {
   font-size: calc(11px * var(--ui-scale, 1));
 }
 
-@media (max-width: 640px) {
+@media (max-width: 640px), (pointer: coarse) and (max-device-height: 500px) {
   .cm-drivers {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -8870,7 +8836,7 @@ html.reduce-motion .launcher-welcome-actions button.primary {
   translate: none;
 }
 
-@media (max-width: 640px) {
+@media (max-width: 640px), (pointer: coarse) and (max-device-height: 500px) {
   /* Room for the top bar's settings button above the content. */
   .home {
     padding-top: 52px;
@@ -12952,7 +12918,7 @@ html.reduce-motion .job-bar.indeterminate > .job-bar-fill {
   color: var(--ink);
 }
 
-@media (max-width: 640px) {
+@media (max-width: 640px), (pointer: coarse) and (max-device-height: 500px) {
   .export-panes {
     grid-template-columns: minmax(0, 1fr);
     overflow: auto;
@@ -14136,4 +14102,1207 @@ html[data-mode="light"] .chart-tip {
 .overlay-ghost *,
 .error-toasts > .motion-ghost {
   animation: none !important;
+}
+
+/* ── Phone (dock.ts, useNarrowWindow): the bars, sheets and controls of the
+   one-pane layout ("Phone layout"). Everything pressed is 40px or taller.
+   --fold, 0 to 1, is how far the bars around the rows are put away (phone.ts,
+   which knows their heights: 56, 48 and the strip's 28). ── */
+.phone-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--muted);
+}
+
+.phone-icon:active {
+  background: var(--hover-fill);
+}
+
+/* A finger leaves its last button hovered. */
+button.phone-icon:hover:not(:active, .active) {
+  background: none;
+}
+
+button.phone-icon:disabled {
+  background: none;
+  opacity: 0.3;
+}
+
+.phone-icon.active {
+  color: var(--accent);
+}
+
+.phone-icon.back svg {
+  transform: rotate(180deg);
+}
+
+.phone-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+  height: calc(56px * (1 - var(--fold, 0)));
+  overflow: hidden;
+  padding: 0 6px 0 12px;
+  background: var(--panel);
+  opacity: calc(1 - var(--fold, 0));
+}
+
+button.phone-conn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 40px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--btn);
+  color: var(--ink);
+  font-size: calc(14px * var(--ui-scale, 1));
+  font-weight: 600;
+}
+
+button.phone-conn.lost {
+  border-color: var(--error);
+}
+
+.phone-conn-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phone-conn > svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.phone-bar button.safe-mode-button.compact {
+  width: 44px;
+  height: 44px;
+  border: 0;
+  background: none;
+}
+
+button.phone-unfold {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 100%;
+  height: calc(28px * var(--fold, 0));
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: var(--panel);
+  color: var(--muted);
+}
+
+.phone-tabs {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  height: calc(60px * (1 - var(--fold, 0)));
+  overflow: hidden;
+  border-top: 1px solid var(--line-soft);
+  background: var(--panel);
+  opacity: calc(1 - var(--fold, 0));
+}
+
+.phone-tabs button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+  font-size: calc(12px * var(--ui-scale, 1));
+}
+
+.phone-tabs button.active {
+  color: var(--accent);
+}
+
+/* Run, wherever it is: the one filled button of its row. */
+button.phone-run,
+.editor-bar button.phone-run {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--accent);
+  color: var(--accent-contrast, #ffffff);
+  font-size: calc(15px * var(--ui-scale, 1));
+  font-weight: 700;
+}
+
+/* The keys over a phone's keyboard (PhoneSqlKeys). */
+.phone-keys {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 52px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--panel);
+}
+
+.phone-keys-strip {
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 0 10px;
+  scrollbar-width: none;
+  --app-scrollbar: none;
+}
+
+button.phone-key {
+  flex: none;
+  justify-content: center;
+  min-width: 40px;
+  height: 38px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--btn);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: calc(14px * var(--ui-scale, 1));
+}
+
+button.phone-key.word {
+  color: var(--accent);
+}
+
+button.phone-key:is(.column, .table) {
+  color: var(--type-string, var(--ok));
+}
+
+.phone-keys button.phone-run {
+  height: 38px;
+  margin: 0 10px 0 6px;
+  padding: 0 16px;
+}
+
+/* Sheets: up from the bottom edge, over everything but a note (PhoneSheet). */
+.phone-sheet-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding-top: calc(var(--safe-top) + 24px);
+  background: rgba(0, 0, 0, 0.5);
+  animation: tablepeek-phone-dim var(--motion-base) var(--ease-out);
+}
+
+.phone-sheet {
+  --bg: var(--bg-solid);
+  --panel: var(--panel-solid);
+  --head: var(--head-solid);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 92%;
+  padding-bottom: var(--safe-bottom);
+  border-radius: 20px 20px 0 0;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 -12px 32px rgba(0, 0, 0, 0.4);
+  animation: tablepeek-phone-up var(--motion-slow) var(--ease-out);
+}
+
+.phone-sheet.card {
+  height: 92%;
+}
+
+@keyframes tablepeek-phone-dim {
+  from {
+    background: transparent;
+  }
+}
+
+@keyframes tablepeek-phone-up {
+  from {
+    transform: translateY(60%);
+  }
+}
+
+.phone-sheet-grab {
+  display: grid;
+  flex: none;
+  place-items: center;
+  height: 24px;
+  touch-action: none;
+}
+
+.phone-sheet-grab::after {
+  width: 40px;
+  height: 4px;
+  border-radius: 4px;
+  background: var(--line);
+  content: "";
+}
+
+.phone-sheet-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 8px 6px 20px;
+}
+
+.phone-sheet-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(16px * var(--ui-scale, 1));
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.phone-menu {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 8px 16px;
+}
+
+button.phone-menu-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 14px;
+  width: 100%;
+  min-height: 50px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--ink);
+  font-size: calc(15px * var(--ui-scale, 1));
+  text-align: left;
+}
+
+button.phone-menu-item:active {
+  background: var(--hover-fill);
+}
+
+button.phone-menu-item:disabled {
+  opacity: 0.4;
+}
+
+button.phone-menu-item.danger {
+  color: var(--error);
+}
+
+button.phone-menu-item.parted {
+  margin-top: 13px;
+}
+
+.phone-menu-item.parted::before {
+  position: absolute;
+  top: -7px;
+  right: 12px;
+  left: 12px;
+  height: 1px;
+  background: var(--line-soft);
+  content: "";
+}
+
+.phone-menu-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  color: var(--muted);
+}
+
+.phone-menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.phone-menu-value,
+.phone-menu-more {
+  flex: none;
+  color: var(--muted);
+  font-size: calc(13px * var(--ui-scale, 1));
+}
+
+.phone-menu-check {
+  flex: none;
+  color: var(--accent);
+}
+
+.phone-menu .safe-mode-option {
+  min-height: 56px;
+}
+
+.phone-lead-value {
+  flex: none;
+  max-height: 30vh;
+  margin: 0 18px 8px;
+  overflow: auto;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--bg);
+  font-size: calc(14px * var(--ui-scale, 1));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.phone-pad {
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 18px 20px;
+}
+
+.phone-lead {
+  margin: 0 0 12px;
+  font-size: calc(15px * var(--ui-scale, 1));
+}
+
+.phone-sql {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg);
+  font-size: calc(14px * var(--ui-scale, 1));
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.phone-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+/* 16px text: a phone's browser zooms in on a field with less. */
+input.phone-input,
+select.phone-input,
+textarea.phone-input {
+  width: 100%;
+  min-width: 0;
+  height: 46px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background-color: var(--bg);
+  color: var(--ink);
+  font-size: 16px;
+}
+
+textarea.phone-input {
+  height: auto;
+  padding: 12px 14px;
+  line-height: 1.5;
+  resize: none;
+}
+
+.phone-input:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.phone-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  font-size: calc(14px * var(--ui-scale, 1));
+}
+
+.phone-buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+button.phone-button {
+  flex: 1;
+  justify-content: center;
+  height: 46px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--btn);
+  color: var(--ink);
+  font-size: calc(15px * var(--ui-scale, 1));
+  font-weight: 600;
+}
+
+button.phone-button.primary {
+  background: var(--accent);
+  color: var(--accent-contrast, #ffffff);
+}
+
+button.phone-button.primary:disabled {
+  opacity: 0.45;
+}
+
+button.phone-button:is(.null, .sign) {
+  flex: none;
+  color: var(--muted);
+}
+
+.phone-edit-line {
+  display: flex;
+  gap: 8px;
+}
+
+/* A whole row, field by field (PhoneRowCard). */
+.phone-card-place {
+  color: var(--muted);
+  font-size: calc(13px * var(--ui-scale, 1));
+  font-variant-numeric: tabular-nums;
+}
+
+.phone-fields {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  padding: 4px 18px 20px;
+  touch-action: pan-y;
+}
+
+.phone-field {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.phone-fields.editing .phone-field:not(.open) {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.phone-field-head {
+  display: flex;
+  gap: 8px;
+  color: var(--muted);
+  font-size: calc(13px * var(--ui-scale, 1));
+}
+
+.phone-field.open .phone-field-head {
+  margin-bottom: 6px;
+}
+
+.phone-field-type {
+  color: var(--faint);
+}
+
+.phone-field-row {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.phone-field-value {
+  flex: 1;
+  min-width: 0;
+  max-height: 40vh;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: calc(15px * var(--ui-scale, 1));
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  white-space: pre-wrap;
+}
+
+.phone-field-value.blank {
+  color: var(--faint);
+}
+
+/* The size two fingers give the table, while they do. */
+.grid-zoom-badge {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 3;
+  padding: 8px 16px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #ffffff;
+  font-size: calc(17px * var(--ui-scale, 1));
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+.grid-zoom-badge[hidden] {
+  display: none;
+}
+
+/* The conditions in effect, over the rows. */
+.phone-chips {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--panel);
+  scrollbar-width: none;
+  --app-scrollbar: none;
+}
+
+button.phone-chip {
+  flex: none;
+  gap: 8px;
+  max-width: 80vw;
+  height: 40px;
+  padding: 0 12px 0 14px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: calc(13px * var(--ui-scale, 1));
+}
+
+.phone-chip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The rows pulled down, and what letting go does in the gap over them. */
+.phone-pull {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: var(--pull, 0px);
+  overflow: hidden;
+  color: var(--muted);
+  font-size: calc(13px * var(--ui-scale, 1));
+}
+
+.phone-pull.loading svg {
+  animation: tablepeek-phone-turn 0.7s linear infinite;
+}
+
+@keyframes tablepeek-phone-turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* A step taken over the whole window: picking a database, its settings. */
+.phone-page {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: var(--panel-solid);
+}
+
+.phone-page-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 56px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.phone-page-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: calc(17px * var(--ui-scale, 1));
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+button.phone-page-action {
+  height: 44px;
+  padding: 0 12px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: calc(15px * var(--ui-scale, 1));
+}
+
+.phone-drivers {
+  flex: 1;
+  padding: 6px 8px;
+}
+
+.phone-drivers .phone-menu-item {
+  min-height: 58px;
+}
+
+@media (max-width: 640px), (pointer: coarse) and (max-device-height: 500px) {
+  .modal-backdrop:is(.phone-page-layer, :has(> .cm-modal)) {
+    background: var(--panel-solid);
+  }
+
+  .flash-toast {
+    bottom: calc(var(--safe-bottom) + 132px);
+    width: max-content;
+    max-width: 88vw;
+    border-radius: 12px;
+    font-size: calc(14px * var(--ui-scale, 1));
+    text-align: center;
+  }
+
+  /* Clear of the changes waiting to be applied. */
+  .app:has(.pending-bar) .flash-toast {
+    bottom: calc(var(--safe-bottom) + 184px);
+  }
+
+  .settings-sheet-foot {
+    display: none;
+  }
+
+  /* The open tabs, as chips to slide through. */
+  .tabbar {
+    height: calc(48px * (1 - var(--fold, 0)));
+    overflow: hidden;
+    border-bottom: 1px solid var(--line-soft);
+    background: var(--panel);
+    opacity: calc(1 - var(--fold, 0));
+  }
+
+  .tab-strip {
+    flex: 0 1 auto;
+    align-items: center;
+    padding: 0 4px 0 12px;
+  }
+
+  .tab-strip > .tab {
+    flex: none;
+    min-width: 0;
+    max-width: 200px;
+    height: 36px;
+    padding: 0 14px;
+    border-color: transparent;
+    border-radius: 10px;
+    background: none;
+  }
+
+  .tab-strip > .tab.active {
+    padding-right: 4px;
+  }
+
+  .tab-strip > .tab:not(.active) .tab-close {
+    display: none;
+  }
+
+  .tab-strip .tab-close {
+    width: 32px;
+    height: 32px;
+  }
+
+  .tab-strip .tab-label {
+    font-size: calc(14px * var(--ui-scale, 1));
+  }
+
+  button.tabbar-new {
+    width: 40px;
+    height: 40px;
+  }
+
+  .tabbar-actions {
+    margin-left: auto;
+  }
+
+  /* Under the rows: the views, the filter, the place and the pages. */
+  .workbench .data-toolbar {
+    gap: 0;
+    height: 52px;
+    padding: 0 6px 0 12px;
+  }
+
+  .workbench .data-toolbar .phone-icon {
+    width: 40px;
+    height: 44px;
+  }
+
+  .workbench .data-toolbar .view-tabs {
+    gap: 0;
+    padding: 3px;
+    border-radius: 10px;
+    background: var(--bg);
+  }
+
+  .workbench .data-toolbar .view-tabs button {
+    height: 34px;
+    padding: 0 11px;
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: var(--muted);
+    font-size: calc(13px * var(--ui-scale, 1));
+  }
+
+  .workbench .data-toolbar .view-tabs button.active {
+    background: var(--btn);
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .workbench .data-toolbar .footer-middle {
+    flex: 1;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+
+  .workbench .data-toolbar .row-range {
+    min-width: 0;
+    height: 40px;
+    overflow: hidden;
+    padding: 0 6px;
+    white-space: nowrap;
+  }
+
+  .workbench .result-bar .footer-start {
+    flex: none;
+  }
+
+  .workbench .editor-bar {
+    height: 56px;
+    gap: 4px;
+    padding: 0 12px 0 6px;
+    background: var(--panel);
+  }
+
+  .workbench .editor-bar .icon-text-button {
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--muted);
+  }
+
+  .workbench .editor-bar .icon-text-button svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .workbench .editor-bar .spacer {
+    display: none;
+  }
+
+  .workbench .editor-bar .phone-run {
+    flex: 1;
+    margin-left: 8px;
+  }
+
+  /* Letters to read at arm's length, and the width the line numbers took. */
+  .editor-pane .sql-editor {
+    --editor-font-up: 3px;
+  }
+
+  .editor-pane .sql-editor .cm-gutters {
+    display: none !important;
+  }
+
+  .editor-pane .sql-editor .cm-content {
+    padding: 12px 0;
+    line-height: 1.7;
+  }
+
+  .editor-pane .sql-editor .cm-line {
+    padding: 0 16px;
+  }
+
+  .grid-layer {
+    overflow: hidden;
+  }
+
+  .grid-layer > .grid-host {
+    transform: translateY(var(--pull, 0px));
+  }
+
+  .grid-host canvas {
+    -webkit-touch-callout: none;
+  }
+
+  /* Two fingers size the table (grid/touch.ts), not the page. */
+  .grid-layer .grid-scroller,
+  .grid-layer .grid-scroller canvas {
+    touch-action: pan-x pan-y;
+  }
+
+  /* The console sits under a run's messages. */
+  .message-pane {
+    display: flex;
+    flex-direction: column;
+    padding: 10px 0 0;
+  }
+
+  .message-pane > :not(.console-panel) {
+    flex: none;
+    margin-right: 12px;
+    margin-left: 12px;
+  }
+
+  .message-pane > .console-panel {
+    flex: 1 0 240px;
+    max-height: none;
+    margin-top: 10px;
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .pending-bar button {
+    height: 40px;
+  }
+
+  .pending-bar {
+    height: 48px;
+  }
+
+  /* The column list, in a sheet of its own. */
+  .phone-sheet > .column-picker {
+    position: static;
+    width: auto;
+    max-height: none;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    animation: none;
+  }
+
+  .phone-sheet .column-picker-row {
+    min-height: 44px;
+    padding: 0 18px 0 12px;
+  }
+
+  .phone-sheet .column-picker-row input[type="checkbox"] {
+    width: 20px;
+    height: 20px;
+  }
+
+  .phone-sheet .column-picker-label {
+    flex: 1;
+    min-height: 44px;
+    font-size: calc(15px * var(--ui-scale, 1));
+  }
+
+  .phone-sheet button.column-picker-move {
+    width: 40px;
+    height: 40px;
+    opacity: 1;
+  }
+
+  /* The connection's settings: what it needs first, the rest folded. */
+  .cm-modal {
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .cm-body {
+    gap: 0;
+    padding: 14px 16px 20px;
+  }
+
+  .cm-banner {
+    order: -4;
+    margin-bottom: 12px;
+  }
+
+  .cm-picked {
+    display: flex;
+    order: -3;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+
+  .cm-picked-name {
+    flex: 1;
+    font-size: calc(16px * var(--ui-scale, 1));
+    font-weight: 600;
+  }
+
+  .cm-picked button.phone-button {
+    flex: none;
+    height: 40px;
+    border: 1px solid var(--line);
+    background: none;
+    font-size: calc(14px * var(--ui-scale, 1));
+    font-weight: 500;
+  }
+
+  .cm-body .cm-card {
+    gap: 12px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+  }
+
+  .cm-body > .cm-needed {
+    order: -2;
+    margin-bottom: 16px;
+  }
+
+  .cm-body .cm-row {
+    gap: 6px;
+  }
+
+  .cm-body .cm-label {
+    font-size: calc(13px * var(--ui-scale, 1));
+  }
+
+  .cm-modal .cm-value :where(input:not([type="checkbox"]):not([type="color"]), select),
+  .cm-modal .cm-value > input:not([type="checkbox"]) {
+    height: 46px;
+    padding: 0 14px;
+    border-radius: 10px;
+    font-size: 16px;
+  }
+
+  .cm-modal button.cm-eye {
+    width: 44px;
+    height: 44px;
+  }
+
+  .cm-segmented button,
+  .cm-file button.cm-file-pick,
+  .cm-modal button.cm-path-pick,
+  button.cm-tunnel {
+    height: 42px;
+  }
+
+  .cm-swatch {
+    width: 32px;
+    height: 32px;
+  }
+
+  .cm-fold {
+    flex: none;
+    margin-top: -1px;
+    border: 1px solid var(--line);
+  }
+
+  .cm-picked + .cm-fold {
+    margin-top: 0;
+    border-radius: 12px 12px 0 0;
+  }
+
+  .cm-fold:last-of-type {
+    border-radius: 0 0 12px 12px;
+  }
+
+  .cm-picked + .cm-fold:last-of-type {
+    border-radius: 12px;
+  }
+
+  button.cm-fold-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 50px;
+    padding: 0 14px;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    font-size: calc(15px * var(--ui-scale, 1));
+    text-align: left;
+  }
+
+  .cm-fold-value {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: calc(14px * var(--ui-scale, 1));
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cm-fold-head svg {
+    flex: none;
+    color: var(--muted);
+    transition: rotate var(--motion-fast) var(--ease-out);
+  }
+
+  .cm-fold-head[aria-expanded="true"] svg {
+    rotate: 90deg;
+  }
+
+  .cm-fold-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 0 14px 14px;
+  }
+
+  .cm-foot {
+    flex-wrap: wrap;
+    padding: 10px 16px;
+  }
+
+  .cm-foot .cm-status {
+    flex: 1 0 100%;
+  }
+
+  .cm-foot .cm-status:empty {
+    display: none;
+  }
+
+  .cm-foot button {
+    flex: 1;
+    justify-content: center;
+    height: 46px;
+    font-size: calc(15px * var(--ui-scale, 1));
+    font-weight: 600;
+  }
+
+  .cm-foot button.primary {
+    flex: 2;
+  }
+}
+
+/* A phone on its side (dock.ts, useSidewaysPhone): height is what it lacks, so
+   the two bars over the rows share a line (phone.ts knows its height, 48) and
+   the panes' tabs stand at the right. The rows between take banners and the
+   strip that brings the bars back. */
+@media (pointer: coarse) and (max-device-height: 500px) and (min-width: 641px) {
+  .app:has(> .workbench) {
+    display: grid;
+    grid-template-rows: repeat(5, auto) minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .app:has(> .workbench) > * {
+    grid-column: 1 / 3;
+    min-width: 0;
+  }
+
+  .app:has(> .workbench) > .phone-bar {
+    grid-area: 1 / 1;
+    max-width: 52vw;
+  }
+
+  .app:has(> .workbench) > .tabbar {
+    grid-area: 1 / 2;
+  }
+
+  .app:has(> .workbench) > .workbench {
+    grid-area: 6 / 1 / 7 / 3;
+  }
+
+  .app:has(> .workbench) > .phone-tabs {
+    grid-area: 1 / 3 / 7 / 4;
+    grid-template-rows: repeat(3, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr);
+    width: calc(64px * (1 - var(--fold, 0)));
+    height: auto;
+    border-top: 0;
+    border-left: 1px solid var(--line-soft);
+  }
+
+  .phone-bar {
+    height: calc(48px * (1 - var(--fold, 0)));
+    border-bottom: 1px solid var(--line-soft);
+  }
+
+  button.phone-conn {
+    height: 36px;
+  }
+
+  .workbench .data-toolbar {
+    height: 44px;
+  }
+
+  .workbench .data-toolbar .phone-icon {
+    height: 40px;
+  }
+
+  .workbench .editor-bar {
+    height: 48px;
+  }
+
+  .flash-toast {
+    bottom: calc(var(--safe-bottom) + 60px);
+  }
+
+  .app:has(.pending-bar) .flash-toast {
+    bottom: calc(var(--safe-bottom) + 104px);
+  }
+
+  .phone-sheet-layer {
+    padding-top: 12px;
+    padding-right: var(--safe-right);
+    padding-left: var(--safe-left);
+  }
+
+  .phone-sheet {
+    align-self: center;
+    width: min(100%, 560px);
+    max-height: 100%;
+  }
+
+  .phone-sheet.card {
+    width: 100%;
+    height: 100%;
+  }
+
+  .phone-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+    column-gap: 32px;
+  }
+
+  .phone-field.open {
+    grid-column: 1 / -1;
+  }
+
+  .phone-page-head {
+    height: 48px;
+  }
 }

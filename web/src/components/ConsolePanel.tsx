@@ -10,7 +10,9 @@ import { usePanelMotion } from "./panelMotion";
 
 interface ConsolePanelProps {
   conn: string;
-  height: number;
+  // Docked at the bottom, this tall; null where it fills the place it is in
+  // (a phone's messages), and doesn't slide into it.
+  height: number | null;
 }
 
 // The server keeps this many too; anything older has scrolled away.
@@ -142,7 +144,12 @@ export function ConsolePanel({ conn, height }: ConsolePanelProps) {
   }
 
   return (
-    <section className="console-panel surface-bottom" ref={motionRef} style={{ height }} aria-label={t("콘솔")}>
+    <section
+      className="console-panel surface-bottom"
+      ref={height === null ? undefined : motionRef}
+      style={height === null ? undefined : { height }}
+      aria-label={t("콘솔")}
+    >
       {error !== null ? <ErrorNotice error={error} variant="compact" /> : null}
       {entries !== null && entries.length === 0 ? (
         <div className="console-empty">{t("이 연결에서 실행되는 SQL이 여기에 기록됩니다")}</div>

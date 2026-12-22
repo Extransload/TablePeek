@@ -4,6 +4,29 @@ All notable changes to TablePeek are recorded here. The format follows [Keep a C
 
 ## [Unreleased]
 
+TablePeek made for a phone: thumbs, the on-screen keyboard and gestures. And a query's result sorts by a click on a column's name, on every screen.
+
+### Added
+
+- **A row as a card.** On a phone, tapping a row opens all of its fields one under another, long values whole. Slide sideways for the next row; copy a value or edit it there, a field at a time. A phone shows the SQL of an edit and asks before running it, whatever the safe mode.
+- **Hold and pull.** Holding a cell offers its value to copy or filter by, and pulling a table down reads it again.
+- **A table as large as you like.** On a phone, two fingers on the rows make the table larger or smaller, from half to three times its usual size, and it stays that size; Table size in the ⋯ menu does the same with one thumb.
+- **A phone on its side.** Held sideways, a phone keeps its own layout, with its bars on one line and the tabs at the right to leave the rows more height. In the Android app a button in the top bar turns the page, even with rotation locked.
+- **SQL keys over the keyboard.** While you type in the editor on a phone, a row above the keyboard has the marks its letters hide, common SQL words, and your tables and columns, with Run always at its end.
+- **More room for rows.** Scrolling down a result on a phone folds away the bars around it, and a little scroll back up brings them back; the arrows in the top bar put them away until you want them again.
+- **Sort a query's result.** Clicking a column's name in a query's result sorts its rows, as in a table: once up, again down, again back to the query's own order, and ⇧-click adds a column. The rows already fetched are sorted without running the query again; of a result cut at the row limit, only those, and TablePeek says so. On a phone a tap on the name sorts, and holding it picks the column up to drag it elsewhere, in a table as well.
+- **Share an export from the Android app.** A finished export can be handed to another app; before, it stayed in a folder no other app could open.
+
+### Changed
+
+- **A phone's bars hold what a phone needs.** The top bar has the connection (tap it to switch, open or close one), the safe mode and a menu with the rest; menus come up from the bottom edge. Rows are taller, the first column stays put as you scroll sideways, and the next page is in reach. The console moved into a query's messages. ER diagrams, pivots, index editing, importing and backups are left to wider windows.
+- **Connecting on a phone.** Tapping a kind of database goes straight to its form, which starts with what the connection needs and folds the rest away.
+
+### Fixed
+
+- **Edits in a result with moved columns.** After a column was dragged elsewhere in a result, an edit saved to the right column but could show in the wrong one once the rows were read again.
+- **The Android app's keyboard and back button.** The keyboard no longer covers the editor or a form's buttons, and Back closes an open menu, card or dialog before it leaves the page.
+
 ## [0.23.0] - 2026-12-21
 
 TablePeek on a phone, one pane at a time.

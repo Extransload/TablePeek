@@ -7,6 +7,39 @@ export type Language = "ko" | "en";
 const STORAGE_KEY = "tablepeek.language";
 
 const EN: Record<string, string> = {
+  // ---- A phone's sheets, card and bars (components/Phone*.tsx) ----
+  "메뉴": "Menu",
+  "넓게 보기": "Expand",
+  "정렬하지 못했습니다": "Couldn't sort the rows",
+  "가져온 {count}행 안에서만 정렬했습니다. 전체를 정렬하려면 쿼리에 ORDER BY를 쓰세요":
+    "Sorted only the {count} rows fetched. To sort all of them, add ORDER BY to the query",
+  "가로로 보기": "Turn sideways",
+  "세로로 보기": "Turn upright",
+  "표 크기": "Table size",
+  "숨긴 줄 다시 꺼내기": "Bring the bars back",
+  "모든 연결 보기": "All connections",
+  "이 연결 끊기": "Close this connection",
+  "새 행 추가": "Add a row",
+  "보일 열 고르기": "Choose columns",
+  "한 번에 가져올 행 수": "Rows to fetch at once",
+  "결과 요약 (Peek)": "Result summary (Peek)",
+  "행 보기": "Show row",
+  "이전 행": "Previous row",
+  "다음 행": "Next row",
+  "수정": "Edit",
+  "부호 바꾸기": "Change sign",
+  "조건": "Condition",
+  "당겨서 새로고침": "Pull to refresh",
+  "놓으면 새로고침": "Release to refresh",
+  "쿼리를 실행하면 여기에 결과가 나옵니다": "Run a query to see its result here",
+  "‘변경사항 적용’을 누르면 저장됩니다": "Press Apply changes to save it",
+  "행이 다시 읽혀 저장하지 않았습니다. 다시 수정하세요": "The rows were read again, so nothing was saved. Edit it again.",
+  "{count}행을 바꿨습니다": "Changed {count} rows",
+  "바꾸기 [종류]": "Change",
+  "이름·색·태그": "Name, color, tags",
+  "SSH 터널·프록시": "SSH tunnel, proxy",
+  "공유…": "Share…",
+  "공유하지 못했습니다": "Couldn't share the file",
   // ---- MongoDB table view, detail panel, indexes, explain (engines/mongodb/ui) ----
   "{path} — 필드 없음": "{path} — no such field",
   "표 경로": "Table path",
@@ -3754,6 +3787,7 @@ const EN: Record<string, string> = {
 // the word given here.
 const KO: Record<string, string> = {
   "연결 [버튼]": "연결",
+  "바꾸기 [종류]": "바꾸기",
   "열기 [탭]": "열기",
   "닫기 [인덱스]": "닫기",
   "뷰 [종류]": "뷰",

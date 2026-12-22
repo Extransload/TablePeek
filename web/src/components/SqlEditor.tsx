@@ -66,6 +66,9 @@ export interface SqlEditorHandle {
   format(rewrite: (sql: string) => string): void;
   // Replaces the selection (or inserts at the cursor) and focuses.
   insertText(text: string): void;
+  // As typed on a phone's SQL keys (PhoneSqlKeys): a word keeps a space
+  // before and after it.
+  typeKey(text: string, word: boolean): void;
   // Drops what a background tab's editor holds, so it reopens with the tab's SQL.
   forget(tabId: string): void;
   focus(): void;
@@ -354,7 +357,8 @@ const editorTheme = EditorView.theme(
       height: "100%",
       backgroundColor: "var(--bg)",
       color: "var(--ink)",
-      fontSize: "var(--editor-font-size, 12px)",
+      // A phone's letters are a size up (styles.css, "Phone").
+      fontSize: "calc(var(--editor-font-size, 12px) + var(--editor-font-up, 0px))",
     },
     ".cm-sql-single": {
       color: "var(--syntax-string)",
@@ -1040,6 +1044,17 @@ export const SqlEditor = forwardRef<SqlEditorHandle, SqlEditorProps>(
             return;
           }
           view.dispatch(view.state.replaceSelection(text));
+          view.focus();
+        },
+        typeKey(text: string, word: boolean): void {
+          const view = viewRef.current;
+          if (!view) {
+            return;
+          }
+          const { from } = view.state.selection.main;
+          const before = view.state.sliceDoc(Math.max(0, from - 1), from);
+          const typed = word ? `${before === "" || /[\s(.'"`[]/.test(before) ? "" : " "}${text} ` : text;
+          view.dispatch(view.state.replaceSelection(typed), { userEvent: "input.type", scrollIntoView: true });
           view.focus();
         },
         forget(tabId: string): void {

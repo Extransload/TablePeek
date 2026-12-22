@@ -681,6 +681,18 @@ function moveResultColumn(result: GridResult, from: number, to: number): GridRes
   return moved;
 }
 
+// A result to show from now on with its rows in another order, read from
+// `source` (WindowedRowSource.sorted). Results kept elsewhere are the caller's
+// to swap, as for a moved column.
+function resortResult(result: GridResult, source: WindowedRowSource): GridResult {
+  const sorted: GridResult = { ...result, source };
+  resultCache.set(source, sorted);
+  if (state.result === result) {
+    setState({ result: sorted, editFailure: null });
+  }
+  return sorted;
+}
+
 async function runQuery(
   conn: string,
   sql: string,
@@ -1073,8 +1085,7 @@ async function undoApplied(
           pk: row.key,
           column: change.column,
           ...(change.add !== undefined ? { value: negated(change.add), add: true } : { value: change.before }),
-          row: change.row,
-          col: change.col,
+          ...result.source.storedCell(change.row, change.col),
           ...(row.seen !== null ? { seen: row.seen } : {}),
         });
         requireRow(outcome.rowsAffected);
@@ -1173,8 +1184,7 @@ async function applyPending(result: GridResult): Promise<ApplyOutcome | null> {
           value: cell.value,
           ...(cell.expr !== undefined ? { expr: cell.expr } : {}),
           ...(cell.add === true ? { add: true } : {}),
-          row: edit.row,
-          col: cell.col,
+          ...source.storedCell(edit.row, cell.col),
           ...(row.seen !== null ? { seen: row.seen } : {}),
         });
         requireRow(outcome.rowsAffected);
@@ -3030,6 +3040,7 @@ export const store = {
   cancelQuery,
   editCell,
   moveResultColumn,
+  resortResult,
   setCellExpr,
   addToCell,
   revertCell,

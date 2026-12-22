@@ -52,7 +52,7 @@ function nextRowId(): string {
 }
 
 // A new condition: "=" where the engine takes it, else its first operator.
-function newRow(column: string, ops: readonly FilterOp[]): FilterRow {
+export function newRow(column: string, ops: readonly FilterOp[]): FilterRow {
   return { id: nextRowId(), column, op: ops.includes("=") ? "=" : ops[0], value: "", enabled: true, applied: false };
 }
 
@@ -71,11 +71,11 @@ function sameCondition(a: FilterRow, b: FilterRow): boolean {
   return a.column === b.column && a.op === b.op && a.value === b.value && (a.raw ?? false) === (b.raw ?? false);
 }
 
-function needsValue(row: FilterRow): boolean {
+export function needsValue(row: FilterRow): boolean {
   return row.raw === true || (row.op !== "IS NULL" && row.op !== "IS NOT NULL");
 }
 
-function valuePlaceholder(row: FilterRow): string {
+export function valuePlaceholder(row: FilterRow): string {
   if (row.raw) {
     return t("WHERE 조건 (SQL)");
   }
@@ -95,7 +95,7 @@ function valuePlaceholder(row: FilterRow): string {
 }
 
 // Display names for the operators that aren't SQL as written.
-function opLabel(op: FilterOp): string {
+export function opLabel(op: FilterOp): string {
   switch (op) {
     case "CONTAINS":
       return t("다음을 포함");

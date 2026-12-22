@@ -1,8 +1,10 @@
 import { useCallback, useRef, useState } from "react";
 import { t } from "../i18n";
 import type { SafeMode } from "../sqlTools";
+import { useNarrowWindow } from "../dock";
 import { useMenuDismiss } from "./useMenuDismiss";
 import { CheckIcon, ChevronDownIcon, ShieldIcon } from "./icons";
+import { PhoneSheet } from "./PhoneSheet";
 
 export const SAFE_MODE_LABELS: Record<SafeMode, { short: string; title: string; description: string }> = {
   0: {
@@ -36,7 +38,30 @@ export function SafeModeMenu({ mode, onChange, compact = false }: SafeModeMenuPr
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const dismiss = useCallback(() => setOpen(false), []);
-  useMenuDismiss(open, rootRef, dismiss);
+  const narrow = useNarrowWindow();
+  useMenuDismiss(open && !narrow, rootRef, dismiss);
+  const options = LEVELS.map((level) => (
+    <button
+      key={level}
+      type="button"
+      role="menuitemradio"
+      aria-checked={mode === level}
+      className={`safe-mode-option level-${level}${mode === level ? " active" : ""}`}
+      onClick={() => {
+        onChange(level);
+        setOpen(false);
+      }}
+    >
+      <span className="safe-mode-option-mark" aria-hidden="true">
+        <ShieldIcon size={12} />
+      </span>
+      <span className="safe-mode-option-text">
+        <span className="safe-mode-option-title">{t(SAFE_MODE_LABELS[level].title)}</span>
+        <span className="safe-mode-option-desc">{t(SAFE_MODE_LABELS[level].description)}</span>
+      </span>
+      {mode === level ? <CheckIcon size={11} className="safe-mode-option-check" /> : null}
+    </button>
+  ));
 
   return (
     <div className="safe-mode" ref={rootRef}>
@@ -56,34 +81,19 @@ export function SafeModeMenu({ mode, onChange, compact = false }: SafeModeMenuPr
           </>
         )}
       </button>
-      {open ? (
+      {open && narrow ? (
+        <PhoneSheet title={t("안전 모드")} onClose={dismiss}>
+          <div className="phone-menu" role="menu">
+            {options}
+          </div>
+        </PhoneSheet>
+      ) : open ? (
         <div className="menu-panel safe-mode-panel" role="menu" aria-label={t("안전 모드")}>
           <div className="safe-mode-heading">
             {t("안전 모드")}
             <span className="safe-mode-scope">{t("이 연결에만 적용")}</span>
           </div>
-          {LEVELS.map((level) => (
-            <button
-              key={level}
-              type="button"
-              role="menuitemradio"
-              aria-checked={mode === level}
-              className={`safe-mode-option level-${level}${mode === level ? " active" : ""}`}
-              onClick={() => {
-                onChange(level);
-                setOpen(false);
-              }}
-            >
-              <span className="safe-mode-option-mark" aria-hidden="true">
-                <ShieldIcon size={12} />
-              </span>
-              <span className="safe-mode-option-text">
-                <span className="safe-mode-option-title">{t(SAFE_MODE_LABELS[level].title)}</span>
-                <span className="safe-mode-option-desc">{t(SAFE_MODE_LABELS[level].description)}</span>
-              </span>
-              {mode === level ? <CheckIcon size={11} className="safe-mode-option-check" /> : null}
-            </button>
-          ))}
+          {options}
         </div>
       ) : null}
     </div>

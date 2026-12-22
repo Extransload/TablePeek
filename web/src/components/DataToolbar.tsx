@@ -3,7 +3,7 @@ import { useMenuDismiss } from "./useMenuDismiss";
 import type { DataTab } from "../tabs";
 import { t, uiLocale } from "../i18n";
 import { withHint } from "../shortcuts";
-import { ColumnsIcon, FilterIcon, ListIcon, PlusIcon, RefreshIcon } from "./icons";
+import { ChevronIcon, ColumnsIcon, FilterIcon, ListIcon, PlusIcon, RefreshIcon } from "./icons";
 import { RollingNumber } from "./RollingNumber";
 import { Gauge } from "./Gauge";
 
@@ -165,6 +165,9 @@ export interface DataProgress {
 }
 
 interface DataTabToolbarProps {
+  // A phone's width: the views, the filter, the rows' place and paging; the
+  // rest is in the top bar's menu.
+  phone?: boolean;
   tab: DataTab;
   // The Data | Structure | Index switch, which leads the footer.
   viewTabs: ReactNode;
@@ -216,6 +219,7 @@ function rangeText(offset: number, shown: number, total: DataTotal | null): stri
 // left, where the page sits among all the rows in the middle, and filters,
 // columns and paging on the right.
 export function DataTabToolbar({
+  phone = false,
   tab,
   viewTabs,
   refreshHint,
@@ -256,21 +260,7 @@ export function DataTabToolbar({
         ? page < pages
         : fullPage);
   const prevEnabled = hasMeta && !busy && tab.offset !== 0;
-  return (
-    <>
-      <div className="footer-start">
-        {viewTabs}
-        <button
-          type="button"
-          className="footer-button"
-          disabled={running || !canInsert}
-          onClick={onInsertRow}
-          title={t("새 행 추가 (변경사항 적용 시 저장)")}
-        >
-          <PlusIcon size={11} />
-          <span className="footer-label">{t("새 행")}</span>
-        </button>
-      </div>
+  const place = (
       <div className="footer-middle">
         {progress !== null ? (
           <span className="row-range step-progress gauge-host" role="status" aria-live="polite">
@@ -302,6 +292,45 @@ export function DataTabToolbar({
           <span className="row-range delayed-in">{t("불러오는 중…")}</span>
         ) : null}
       </div>
+  );
+  if (phone) {
+    return (
+      <>
+        {viewTabs}
+        <button
+          type="button"
+          className={`phone-icon${filterOpen ? " active" : ""}`}
+          aria-label={t("필터")}
+          onClick={onToggleFilter}
+        >
+          <FilterIcon size={13} />
+        </button>
+        {place}
+        <button type="button" className="phone-icon back" aria-label={t("이전 페이지")} disabled={!prevEnabled} onClick={onPrev}>
+          <ChevronIcon size={11} />
+        </button>
+        <button type="button" className="phone-icon" aria-label={t("다음 페이지")} disabled={!nextEnabled} onClick={onNext}>
+          <ChevronIcon size={11} />
+        </button>
+      </>
+    );
+  }
+  return (
+    <>
+      <div className="footer-start">
+        {viewTabs}
+        <button
+          type="button"
+          className="footer-button"
+          disabled={running || !canInsert}
+          onClick={onInsertRow}
+          title={t("새 행 추가 (변경사항 적용 시 저장)")}
+        >
+          <PlusIcon size={11} />
+          <span className="footer-label">{t("새 행")}</span>
+        </button>
+      </div>
+      {place}
       <div className="footer-end">
         <button
           type="button"

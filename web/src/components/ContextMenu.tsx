@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { overlayRight } from "../dock";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { overlayRight, useNarrowWindow } from "../dock";
 import { CheckIcon } from "./icons";
+import { PhoneMenu } from "./PhoneSheet";
 
 export interface ContextMenuItem {
   label: string;
@@ -15,12 +16,18 @@ export interface ContextMenuItem {
   separatorBefore?: boolean;
   // A colour shown as a dot before the label (a table colour, say).
   swatch?: string;
+  // On a phone's sheet only: an icon before the label, and what the entry is
+  // set to now after it.
+  icon?: ReactNode;
+  value?: string;
 }
 
 interface ContextMenuProps {
   x: number;
   y: number;
   items: ContextMenuItem[];
+  // Heads the sheet a phone shows the menu in.
+  title?: string;
   // The button that opened the menu: pressing it again is left to its own
   // click handler, so it closes the menu instead of reopening it.
   anchor?: Element | null;
@@ -40,7 +47,16 @@ function nextEnabled(items: ContextMenuItem[], from: number, step: 1 | -1): numb
   return -1;
 }
 
-export function ContextMenu({ x, y, items, anchor, onClose }: ContextMenuProps) {
+// A menu at the pointer or under its button; on a phone, a sheet.
+export function ContextMenu(props: ContextMenuProps) {
+  return useNarrowWindow() ? (
+    <PhoneMenu title={props.title} items={props.items} onClose={props.onClose} />
+  ) : (
+    <FloatingMenu {...props} />
+  );
+}
+
+function FloatingMenu({ x, y, items, anchor, onClose }: ContextMenuProps) {
   const layerRef = useRef<HTMLDivElement | null>(null);
   // Open submenus: the item index chosen at each level above the deepest.
   const [path, setPath] = useState<number[]>([]);

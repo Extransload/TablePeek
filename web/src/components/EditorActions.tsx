@@ -6,7 +6,7 @@ import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import { ChevronIcon, PlayIcon, StopIcon } from "./icons";
 
 interface EditorActionsProps {
-  // On a phone's width Run's label is cut to the one word, to fit.
+  // A phone's width: Run alone; the rest is in the top bar's menu.
   short?: boolean;
   // Rows a run fetches at most; MAX_ROWS_LIMIT reads as "No limit".
   limit: number;
@@ -21,7 +21,7 @@ interface EditorActionsProps {
   onExplain(): void;
 }
 
-const LIMITS = [100, 300, 500, 1000, 5000, 10000, 50000];
+export const LIMITS = [100, 300, 500, 1000, 5000, 10000, 50000];
 
 interface OpenMenu {
   x: number;
@@ -60,6 +60,15 @@ export function EditorActions({
   const choices = [MAX_ROWS_LIMIT, ...(LIMITS.includes(limit) || limit >= MAX_ROWS_LIMIT ? [] : [limit]), ...LIMITS]
     .filter((value, index, list) => list.indexOf(value) === index)
     .sort((a, b) => (a === MAX_ROWS_LIMIT ? -1 : b === MAX_ROWS_LIMIT ? 1 : a - b));
+
+  if (short) {
+    return (
+      <button type="button" className="phone-run" onClick={() => (running ? onStop() : onRun("current"))}>
+        {running ? <StopIcon size={10} /> : <PlayIcon size={10} />}
+        {running ? t("정지") : t("실행")}
+      </button>
+    );
+  }
 
   return (
     <div className="editor-actions">
@@ -124,7 +133,7 @@ export function EditorActions({
             title={withHint(t("현재 쿼리 실행"), runHint)}
           >
             <PlayIcon size={10} />
-            {short ? t("실행") : t("현재 쿼리 실행")}
+            {t("현재 쿼리 실행")}
             <span className="split-hint">{runHint}</span>
           </button>
         )}

@@ -2,9 +2,8 @@ import { useEffect, useState } from "react";
 import { formatBytes } from "../format";
 import { t, uiLocale } from "../i18n";
 import { cancelJob, clearFinishedJobs, subscribeJobs, type Job } from "../jobs";
-import { store } from "../store";
 import { ErrorNotice } from "./ErrorNotice";
-import { ExportLines, revealLabel } from "./ExportDock";
+import { ExportLines, FileButton } from "./ExportDock";
 import { StopIcon } from "./icons";
 
 interface JobsModalProps {
@@ -113,11 +112,7 @@ export function JobsModal({ onClose }: JobsModalProps) {
                     <span className="dim" title={job.file}>
                       {job.file}
                     </span>
-                    {job.status === "done" ? (
-                      <button type="button" className="link-button" onClick={() => void store.revealFile(job.file ?? "")}>
-                        {t(revealLabel)}
-                      </button>
-                    ) : null}
+                    {job.status === "done" ? <FileButton path={job.file} /> : null}
                   </div>
                 ) : null}
                 {job.error ? <ErrorNotice error={job.error} variant="compact" /> : null}

@@ -571,6 +571,25 @@ export function ExpandIcon({ size = 12, className }: IconProps) {
   );
 }
 
+// A phone turning: upright and on its side, an arrow from one to the other.
+export function RotateIcon({ size = 12, className }: IconProps) {
+  return (
+    <svg {...BASE} width={px(size)} height={px(size)} className={className}>
+      <rect x="2" y="1.8" width="5.6" height="9" rx="1.2" />
+      <path d="M9.6 8.6h3.2A1.2 1.2 0 0 1 14 9.8v3.2a1.2 1.2 0 0 1-1.2 1.2H6.2A1.2 1.2 0 0 1 5 13M10.4 2.6a3 3 0 0 1 2.8 3M11.8 4.8l1.4 1.2 1.2-1.4" />
+    </svg>
+  );
+}
+
+export function ZoomIcon({ size = 12, className }: IconProps) {
+  return (
+    <svg {...BASE} width={px(size)} height={px(size)} className={className}>
+      <circle cx="7" cy="7" r="4.4" />
+      <path d="m10.3 10.3 3.2 3.2M5.2 7h3.6M7 5.2v3.6" />
+    </svg>
+  );
+}
+
 // Arrows in from the corners: back to the smaller view.
 export function ShrinkIcon({ size = 12, className }: IconProps) {
   return (

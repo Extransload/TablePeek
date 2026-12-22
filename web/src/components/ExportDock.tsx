@@ -14,7 +14,7 @@ import { t, uiLocale } from "../i18n";
 import { cancelJob, subscribeJobs, type Job } from "../jobs";
 import { store } from "../store";
 import { confirmDialog } from "./ConfirmDialog";
-import { ErrorNotice } from "./ErrorNotice";
+import { ErrorNotice, notifyError } from "./ErrorNotice";
 import { AlertIcon, CheckIcon, ChevronDownIcon, CloseIcon, StopIcon } from "./icons";
 import { Spinner } from "./Spinner";
 
@@ -22,7 +22,32 @@ import { Spinner } from "./Spinner";
 const DOCK_LIMIT = 3;
 
 // What the system's file manager is called where the page runs.
-export const revealLabel = /Mac/.test(navigator.platform) ? "Finder에서 보기" : "폴더에서 보기";
+const revealLabel = /Mac/.test(navigator.platform) ? "Finder에서 보기" : "폴더에서 보기";
+
+// The way to a finished export: shown in the file manager, or in the Android
+// app, whose own folder no other app sees, handed to one.
+export function FileButton({ path }: { path: string }) {
+  if (window.TablePeekAndroid === undefined) {
+    return (
+      <button type="button" className="link-button" onClick={() => void store.revealFile(path)}>
+        {t(revealLabel)}
+      </button>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="link-button"
+      onClick={() => {
+        if (window.TablePeekAndroid?.share(path) !== true) {
+          notifyError(t("공유하지 못했습니다"));
+        }
+      }}
+    >
+      {t("공유…")}
+    </button>
+  );
+}
 
 type ExportJob = Job & { export: ExportLive };
 
@@ -203,9 +228,7 @@ function ExportCard({ job, collapsed, onCollapse, onDismiss }: ExportCardProps) 
       <ExportLines job={job} />
       {job.status === "done" ? (
         <div className="export-card-actions">
-          <button type="button" className="link-button" onClick={() => void store.revealFile(job.file ?? live.path)}>
-            {t(revealLabel)}
-          </button>
+          <FileButton path={job.file ?? live.path} />
         </div>
       ) : null}
       {job.status === "error" ? (

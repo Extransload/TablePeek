@@ -1,6 +1,7 @@
 import { cellToString } from "../rowOps";
 import { moveItem, movedIndex } from "./columnMove";
 import type { CellState, RowSource, RowState } from "./rowSource";
+import { sortedOrder, type RowSort } from "./sortRows";
 
 export interface WindowedRowSourceOptions {
   columns: string[];
@@ -70,6 +71,8 @@ interface PendingInsertRow {
 }
 
 const DEFAULT_MAX_WINDOWS = 64;
+// Windows asked for at once while every row is read.
+const READ_AT_ONCE = 4;
 const pendingListeners = new Set<() => void>();
 
 export function subscribePendingChanges(listener: () => void): () => void {
@@ -97,6 +100,10 @@ export class WindowedRowSource implements RowSource {
   // Rows come from the server in the order it was asked for; after a column
   // moves (moveColumn), column c of a fetched row is at fetchOrder[c].
   private fetchOrder: number[] | null = null;
+  // Rows sorted here (sorted): every one, as the server has them, and which of
+  // them each row shows. Read from this instead of windows.
+  private held: { rows: unknown[][]; order: Uint32Array } | null = null;
+  private sortList: RowSort[] = [];
 
   constructor(options: WindowedRowSourceOptions) {
     this.cols = options.columns;
@@ -156,6 +163,79 @@ export class WindowedRowSource implements RowSource {
     return this.baseRowCount + this.inserts.length;
   }
 
+  // The order the rows were put in here, by the statement's own columns.
+  get sorts(): RowSort[] {
+    return this.sortList;
+  }
+
+  // The same, by the columns as shown, for the header's arrows.
+  sortMarks(): { columnIndex: number; dir: "asc" | "desc" }[] {
+    return this.sortList.map(({ col, dir }) => ({
+      columnIndex: this.fetchOrder === null ? col : this.fetchOrder.indexOf(col),
+      dir,
+    }));
+  }
+
+  // The statement's own column shown at `col`.
+  statementColumn(col: number): number {
+    return this.fetchOrder?.[col] ?? col;
+  }
+
+  // Where the server keeps a cell shown here.
+  storedCell(row: number, col: number): { row: number; col: number } {
+    return { row: this.held?.order[row] ?? row, col: this.statementColumn(col) };
+  }
+
+  // The same rows in another order, or with no `sorts` in the statement's, as
+  // a source of their own; changes staged on this one stay behind.
+  async sorted(sorts: RowSort[]): Promise<WindowedRowSource> {
+    const rows = this.held?.rows ?? (await this.readAll());
+    const next = new WindowedRowSource({
+      columns: this.cols,
+      rowCount: this.baseRowCount,
+      windowSize: this.windowSize,
+      maxWindows: this.maxWindows,
+      fetchWindow: this.fetchWindow,
+      onDispose: this.onDispose,
+    });
+    next.fetchOrder = this.fetchOrder?.slice() ?? null;
+    next.held = { rows, order: sortedOrder(rows, sorts) };
+    next.sortList = sorts;
+    return next;
+  }
+
+  // Every row as the server has it. Windows already here aren't read again:
+  // the server lets old results go.
+  private async readAll(): Promise<unknown[][]> {
+    const size = this.windowSize;
+    const parts = new Array<unknown[][]>(Math.ceil(this.baseRowCount / size));
+    let next = 0;
+    const read = async (): Promise<void> => {
+      while (next < parts.length) {
+        const index = next++;
+        // One on its way is waited for: asked for twice, it is dropped.
+        await this.pending.get(index * size)?.catch(() => {});
+        const here = this.windows.get(index * size);
+        parts[index] =
+          here === undefined
+            ? await this.fetchWindow(index * size, size)
+            : here.map((line) => {
+                const stored = new Array<unknown>(line.length);
+                line.forEach((value, col) => {
+                  stored[this.statementColumn(col)] = value;
+                });
+                return stored;
+              });
+      }
+    };
+    await Promise.all(Array.from({ length: READ_AT_ONCE }, read));
+    const rows = parts.flat();
+    if (rows.length !== this.baseRowCount) {
+      throw new Error("a result's rows came back short");
+    }
+    return rows;
+  }
+
   cell(row: number, col: number): unknown {
     if (row >= this.baseRowCount && row < this.rowCount && col >= 0 && col < this.columns.length) {
       return this.inserts[row - this.baseRowCount].values[col];
@@ -174,6 +254,9 @@ export class WindowedRowSource implements RowSource {
     }
     if (col < 0 || col >= this.columns.length) {
       return null;
+    }
+    if (this.held !== null) {
+      return this.held.rows[this.held.order[row]][this.statementColumn(col)] ?? null;
     }
     const offset = row - (row % this.windowSize);
     const rows = this.windows.get(offset);
@@ -198,6 +281,11 @@ export class WindowedRowSource implements RowSource {
     }
     if (col < 0 || col >= this.columns.length) {
       return false;
+    }
+    if (this.held !== null) {
+      this.held.rows[this.held.order[row]][this.statementColumn(col)] = value;
+      this.notify();
+      return true;
     }
     const offset = row - (row % this.windowSize);
     const rows = this.windows.get(offset);
@@ -503,14 +591,26 @@ export class WindowedRowSource implements RowSource {
     this.changed();
   }
 
+  // The server's rows changed (a rollback): read again. Sorted ones keep their
+  // places, whatever they now hold.
   clearWindows(): void {
     this.windows.clear();
     this.lastTouched = -1;
+    const { held } = this;
+    if (held !== null) {
+      void this.readAll()
+        .then((rows) => {
+          held.rows = rows;
+          this.notify();
+        })
+        .catch(() => {});
+      return;
+    }
     this.notify();
   }
 
   async ensureRow(row: number): Promise<void> {
-    if (!Number.isInteger(row) || row < 0 || row >= this.baseRowCount) {
+    if (!Number.isInteger(row) || row < 0 || row >= this.baseRowCount || this.held !== null) {
       return;
     }
     const offset = row - (row % this.windowSize);

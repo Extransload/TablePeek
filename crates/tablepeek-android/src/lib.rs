@@ -23,7 +23,9 @@ pub fn run() {
             // HOME is the app's data folder. Set before the server starts
             // anything that reads it.
             let home = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&home)?;
+            // Downloads is where exports are saved; the page then shares them
+            // (MainActivity.kt).
+            std::fs::create_dir_all(home.join("Downloads"))?;
             std::env::set_var("HOME", &home);
             let server = tauri::async_runtime::block_on(Server::bind(LaunchOptions {
                 port: 0,

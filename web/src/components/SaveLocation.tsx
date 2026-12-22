@@ -424,5 +424,8 @@ export async function savePageFile(path: string, blob: Blob): Promise<string | n
     saved = await store.saveFile(path, blob, true);
   }
   rememberFolder(saved.path);
+  // In the Android app the file is where no other app can open it, so it is
+  // offered to one right away.
+  window.TablePeekAndroid?.share(saved.path);
   return saved.path;
 }

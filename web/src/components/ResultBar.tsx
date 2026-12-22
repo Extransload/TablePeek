@@ -51,6 +51,8 @@ export function statementStatus(meta: QueryMeta): string {
 }
 
 interface ResultBarProps {
+  // A phone's width: no Pivot, and Peek and Export are in the top bar's menu.
+  phone?: boolean;
   view: ResultView;
   // An EXPLAIN's result also has its plan to switch to.
   planAvailable: boolean;
@@ -97,11 +99,11 @@ function MorphStatus({ className, title, children }: { className: string; title?
 // The query result's footer, laid out as the Data view's: the
 // Data | Message switch (with Chart and Pivot of the rows beside Data), the
 // rows and time of the result shown, the Peek switch and Export.
-export function ResultBar({ view, planAvailable, shown, running, canExport, peek, onView, onExport, onPeek }: ResultBarProps) {
+export function ResultBar({ phone = false, view, planAvailable, shown, running, canExport, peek, onView, onExport, onPeek }: ResultBarProps) {
   const views: [ResultView, string][] = [
     ["grid", t("데이터")],
     ["chart", t("차트")],
-    ["pivot", t("피벗")],
+    ...(phone && view !== "pivot" ? [] : ([["pivot", t("피벗")]] as [ResultView, string][])),
     ...(planAvailable ? ([["plan", t("계획")]] as [ResultView, string][]) : []),
     ["message", t("메시지")],
   ];
@@ -153,6 +155,7 @@ export function ResultBar({ view, planAvailable, shown, running, canExport, peek
           </MorphStatus>
         )}
       </div>
+      {phone ? null : (
       <div className="footer-end">
         <button
           type="button"
@@ -175,6 +178,7 @@ export function ResultBar({ view, planAvailable, shown, running, canExport, peek
           <DownloadIcon size={12} />
         </button>
       </div>
+      )}
     </div>
   );
 }

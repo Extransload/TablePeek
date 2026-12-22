@@ -11,6 +11,7 @@ import {
 import { cellMenuItems, deleteRowsLabel } from "../grid/cellMenu";
 import { formatCopy, type CopyFormat } from "../copyFormats";
 import type { CellState, RowSource, RowState } from "../grid/rowSource";
+import { useGridZoom } from "../grid/zoom";
 import { t } from "../i18n";
 import { CellInspector, type CellAnchor } from "./CellInspector";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
@@ -293,6 +294,8 @@ export function StructureGrid(props: StructureGridProps) {
     return items;
   }
 
+  // Its height follows the rows' (gridRowH).
+  useGridZoom();
   const rows = Math.min(props.rowCount, maxRowsShown());
   const height = gridHeaderH() + rows * gridRowH() + 1 + scrollbar;
   return (

@@ -21,6 +21,7 @@ import {
   valuesFromConfig,
   type FormValues,
 } from "../engines/connection";
+import { useNarrowWindow } from "../dock";
 import { t } from "../i18n";
 import { Collapse } from "./Collapse";
 import { confirmDialog } from "./ConfirmDialog";
@@ -35,10 +36,12 @@ import {
   type SavedConnection,
 } from "../store";
 import { DriverIcon } from "./DriverIcon";
+import { PhoneDrivers } from "./DriverPickerModal";
 import { ErrorNotice } from "./ErrorNotice";
 import { FilePickerModal } from "./FilePickerModal";
 import {
   CheckIcon,
+  ChevronIcon,
   CloseIcon,
   DatabaseIcon,
   EyeIcon,
@@ -405,6 +408,45 @@ function FileSlot({
   );
 }
 
+// Encryption settings, which most connections leave as they are.
+function isTlsField(key: string): boolean {
+  return /^(ssl|tls)(_|$)/.test(key);
+}
+
+type FoldId = "about" | "tls" | "advanced" | "tunnel";
+
+// On a phone, settings usually left alone fold into a line saying what they
+// are set to; elsewhere they are simply there.
+function Fold({
+  phone,
+  label,
+  value,
+  open,
+  onToggle,
+  children,
+}: {
+  phone: boolean;
+  label: string;
+  value: string;
+  open: boolean;
+  onToggle(): void;
+  children: ReactNode;
+}) {
+  if (!phone) {
+    return <>{children}</>;
+  }
+  return (
+    <div className="cm-fold">
+      <button type="button" className="cm-fold-head" aria-expanded={open} onClick={onToggle}>
+        <span>{label}</span>
+        <span className="cm-fold-value">{value}</span>
+        <ChevronIcon size={10} />
+      </button>
+      {open ? <div className="cm-fold-body">{children}</div> : null}
+    </div>
+  );
+}
+
 export function ConnectModal({
   editing = null,
   openConnId = null,
@@ -468,6 +510,11 @@ export function ConnectModal({
   // again, a button pressed straight after typing a URL runs after the fill.
   const [queued, setQueued] = useState<Action | null>(null);
   const [showPassword, setShowPassword] = useState(false);
+  const narrow = useNarrowWindow();
+  // On a phone: the kinds of database over the form, to pick another; and the
+  // group of settings unfolded.
+  const [picking, setPicking] = useState(false);
+  const [fold, setFold] = useState<FoldId | null>(null);
   const [picker, setPicker] = useState<{ field: string; title: string } | null>(null);
   const passwordRef = useRef<HTMLInputElement | null>(null);
   const sshPasswordRef = useRef<HTMLInputElement | null>(null);
@@ -495,6 +542,7 @@ export function ConnectModal({
     if (missingSecret !== null) {
       focusSecret(missingSecret);
     } else {
+      // Not there on a phone, whose keyboard would cover the form unasked.
       nameRef.current?.focus();
     }
   }, [missingSecret]);
@@ -557,7 +605,7 @@ export function ConnectModal({
     }
     onClose();
   }
-  requestCloseRef.current = requestClose;
+  requestCloseRef.current = picking ? () => setPicking(false) : requestClose;
 
   // Another engine keeps what was typed; its fields that weren't filled yet
   // start at their defaults, and a port still at some engine's default takes the new one's.
@@ -911,9 +959,10 @@ export function ConnectModal({
   // with its port on one row, the password with its keychain choice, a
   // select as a segmented control, consecutive files of a group as one row
   // of file slots.
-  function renderFields(current: Engine, advanced: boolean): ReactNode[] {
+  function renderFields(current: Engine, advanced: boolean, tls?: boolean): ReactNode[] {
     const shown = current.connection.fields
       .filter((field) => (field.advanced === true) === advanced && fieldVisible(field, form.values))
+      .filter((field) => tls === undefined || isTlsField(field.key) === tls)
       .map((field) => fieldFor(field, form.values));
     const firstSecret = passwordField(current);
     const rows: ReactNode[] = [];
@@ -1191,6 +1240,41 @@ export function ConnectModal({
   // The button waited on flashes red when its action ends on an error status.
   const failed = status !== null && status.kind === "error";
 
+  // A fold with something wrong in it opens to show it.
+  const foldProps = (id: FoldId, holds: (key: string) => boolean) => ({
+    phone: narrow,
+    open: fold === id || [...invalid].some(holds),
+    onToggle: () => setFold(fold === id ? null : id),
+  });
+  const isTunnelKey = (key: string): boolean => /^(ssh|http)[A-Z]/.test(key);
+  const isAdvancedKey = (key: string): boolean =>
+    engine?.connection.fields.some((field) => field.key === key && field.advanced === true) ?? false;
+  const tlsFields = (engine?.connection.fields ?? []).filter(
+    (field) => field.advanced !== true && isTlsField(field.key) && fieldVisible(field, form.values),
+  );
+  const tlsMode = tlsFields.find((field) => field.type === "select" || field.type === "toggle");
+  const tlsValue =
+    tlsMode === undefined
+      ? ""
+      : tlsMode.type === "toggle"
+        ? form.values[tlsMode.key] === true
+          ? t("켜짐")
+          : t("꺼짐")
+        : t(optionsOf(tlsMode).find((option) => option.value === text(form.values, tlsMode.key))?.label ?? "");
+
+  if (narrow && picking) {
+    return (
+      <PhoneDrivers
+        choices={editing === null ? engines() : switchable}
+        onPick={(choice) => {
+          changeDriver(choice);
+          setPicking(false);
+        }}
+        onClose={() => setPicking(false)}
+      />
+    );
+  }
+
   return (
     <div
       className="modal-backdrop"
@@ -1213,7 +1297,25 @@ export function ConnectModal({
           act("connect");
         }}
         noValidate
+        autoCapitalize="off"
       >
+        {narrow ? (
+        <header className="phone-page-head">
+          <button type="button" className="phone-icon back" aria-label={t("뒤로")} onClick={() => void requestClose()}>
+            <ChevronIcon size={14} />
+          </button>
+          <span className="phone-page-title">{title}</span>
+          <button
+            type="button"
+            className="phone-page-action"
+            onMouseDown={keepFocus}
+            onClick={() => act("save")}
+            disabled={busy !== null || engine === undefined}
+          >
+            {t("저장")}
+          </button>
+        </header>
+        ) : (
         <header className="cm-head">
           <span className="cm-head-mark" aria-hidden="true">
             <DatabaseIcon size={16} />
@@ -1226,6 +1328,7 @@ export function ConnectModal({
             <CloseIcon size={11} />
           </button>
         </header>
+        )}
 
         <div className="cm-body">
           {openConnId !== null ? (
@@ -1235,7 +1338,19 @@ export function ConnectModal({
           ) : null}
           {engine === undefined ? <div className="cm-banner">{unsupportedEngine(form.driver)}</div> : null}
 
-          {switchable.length > 0 ? (
+          {narrow ? (
+            engine === undefined ? null : (
+              <div className="cm-picked">
+                <DriverIcon kind={engine.id} size={36} />
+                <span className="cm-picked-name">{engine.label}</span>
+                {editing === null || switchable.length > 0 ? (
+                  <button type="button" className="phone-button" onClick={() => setPicking(true)}>
+                    {t("바꾸기 [종류]")}
+                  </button>
+                ) : null}
+              </div>
+            )
+          ) : switchable.length > 0 ? (
             <div className="cm-drivers" role="radiogroup" aria-label={t("데이터베이스 종류")}>
               {switchable.map((choice) => (
                 <button
@@ -1257,6 +1372,11 @@ export function ConnectModal({
             </div>
           ) : null}
 
+          <Fold
+            {...foldProps("about", () => false)}
+            label={t("이름·색·태그")}
+            value={form.name.trim() || t("없음")}
+          >
           <section className="cm-card">
             <Row label={t("이름")} htmlFor="cm-name">
               <input
@@ -1315,10 +1435,23 @@ export function ConnectModal({
               />
             </Row>
           </section>
+          </Fold>
 
-          {engine !== undefined ? <section className="cm-card">{renderFields(engine, false)}</section> : null}
+          {engine !== undefined ? (
+            <section className="cm-card cm-needed">{renderFields(engine, false, narrow ? false : undefined)}</section>
+          ) : null}
+          {narrow && engine !== undefined && tlsFields.length > 0 ? (
+            <Fold {...foldProps("tls", isTlsField)} label="SSL" value={tlsValue}>
+              <section className="cm-card">{renderFields(engine, false, true)}</section>
+            </Fold>
+          ) : null}
 
           {engine !== undefined && engine.connection.fields.some((field) => field.advanced === true && fieldVisible(field, form.values)) ? (
+            narrow ? (
+              <Fold {...foldProps("advanced", isAdvancedKey)} label={t("고급 설정")} value="">
+                <section className="cm-card">{renderFields(engine, true)}</section>
+              </Fold>
+            ) : (
             <>
               <div className="cm-tunnels">
                 <button
@@ -1335,9 +1468,15 @@ export function ConnectModal({
                 {() => <section className="cm-card">{renderFields(engine, true)}</section>}
               </Collapse>
             </>
+            )
           ) : null}
 
           {tunnels.length > 0 ? (
+          <Fold
+            {...foldProps("tunnel", isTunnelKey)}
+            label={t("SSH 터널·프록시")}
+            value={form.sshEnabled ? t("SSH 터널") : form.httpEnabled ? t("HTTP 프록시") : t("꺼짐")}
+          >
             <div className="cm-tunnels">
               {tunnels.includes("ssh") ? (
                 <button
@@ -1365,7 +1504,6 @@ export function ConnectModal({
                   : t("방화벽 너머의 DB라면 터널을 켜세요")}
               </span>
             </div>
-          ) : null}
 
           <Collapse open={form.sshEnabled && tunnels.includes("ssh")}>
             <section className="cm-card">
@@ -1503,6 +1641,8 @@ export function ConnectModal({
               </Row>
             </section>
           </Collapse>
+          </Fold>
+          ) : null}
         </div>
 
         {/* An error shows once, here: explained when a rule knows it, its
@@ -1534,10 +1674,11 @@ export function ConnectModal({
                 {status.kind === "ok" ? <CheckIcon size={11} /> : null}
                 {status.text}
               </>
-            ) : (
+            ) : narrow ? null : (
               <span className="cm-hint">{t("Enter 연결 · ⌘S 저장 · Esc 닫기")}</span>
             )}
           </span>
+          {narrow ? null : (
           <button
             type="button"
             className="gauge-host"
@@ -1549,6 +1690,7 @@ export function ConnectModal({
             <Gauge busy={busy === "save"} outcome={failed ? "error" : "ok"} />
             {t("저장")}
           </button>
+          )}
           <button
             type="button"
             className="gauge-host"

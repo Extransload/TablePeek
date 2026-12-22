@@ -78,8 +78,9 @@ interface SchemaSidebarProps {
   // it for one table with its fields to choose.
   onExport?(names: string[], columnPick?: boolean): void;
   onOpenCreateTable(): void;
-  // File → Import, with no table picked: the wizard asks for one.
-  onImport(format: "csv" | "json" | "sql"): void;
+  // File → Import, with no table picked: the wizard asks for one. Absent on a
+  // phone, which has no such files at hand.
+  onImport?(format: "csv" | "json" | "sql"): void;
   onOpenSql(sql: string, title: string): void;
   onOpenUsers(): void;
   // Offered only for servers that hold several databases.
@@ -1073,14 +1074,18 @@ export function SchemaSidebar({
                   },
                 ]
               : []),
-            {
-              label: t("가져오기"),
-              submenu: [
-                { label: t("CSV에서…"), onSelect: () => onImport("csv") },
-                { label: t("JSON에서…"), onSelect: () => onImport("json") },
-                { label: t("SQL 덤프에서…"), onSelect: () => onImport("sql") },
-              ],
-            },
+            ...(onImport === undefined
+              ? []
+              : [
+                  {
+                    label: t("가져오기"),
+                    submenu: [
+                      { label: t("CSV에서…"), onSelect: () => onImport("csv") },
+                      { label: t("JSON에서…"), onSelect: () => onImport("json") },
+                      { label: t("SQL 덤프에서…"), onSelect: () => onImport("sql") },
+                    ],
+                  },
+                ]),
             { label: t("테이블 개요"), onSelect: onOpenOverview },
             ...(onOpenDiagram === undefined ? [] : [{ label: t("ER 다이어그램"), onSelect: () => onOpenDiagram() }]),
             { label: t("서버 정보"), onSelect: onOpenServer },

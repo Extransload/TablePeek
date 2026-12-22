@@ -1,7 +1,9 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import { engines } from "../engines";
+import { useNarrowWindow } from "../dock";
+import { engines, type Engine } from "../engines";
 import { t } from "../i18n";
 import { DriverIcon } from "./DriverIcon";
+import { ChevronIcon } from "./icons";
 
 // Arrow keys walk the tiles in reading order.
 const STEPS: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
@@ -12,9 +14,43 @@ interface DriverPickerModalProps {
   onClose(): void;
 }
 
+// The kinds of database on a phone, over the whole window: a press picks one.
+export function PhoneDrivers({
+  choices,
+  onPick,
+  onClose,
+}: {
+  choices: readonly Engine[];
+  onPick(engine: Engine): void;
+  onClose(): void;
+}) {
+  return (
+    <div className="modal-backdrop phone-page-layer">
+      <div className="phone-page" role="dialog" aria-label={t("새 연결")}>
+        <header className="phone-page-head">
+          <button type="button" className="phone-icon back" aria-label={t("뒤로")} onClick={onClose}>
+            <ChevronIcon size={14} />
+          </button>
+          <span className="phone-page-title">{t("새 연결")}</span>
+        </header>
+        <div className="phone-menu phone-drivers" role="list" aria-label={t("데이터베이스 종류")}>
+          {choices.map((choice) => (
+            <button key={choice.id} type="button" className="phone-menu-item" onClick={() => onPick(choice)}>
+              <DriverIcon kind={choice.id} size={36} />
+              <span className="phone-menu-label">{choice.label}</span>
+              <ChevronIcon size={11} className="phone-menu-more" />
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // A new connection starts by picking the kind of database:
 // nothing is picked until the user picks it. Double-click or Enter creates.
 export function DriverPickerModal({ onPick, onClose }: DriverPickerModalProps) {
+  const narrow = useNarrowWindow();
   const choices = engines();
   const [picked, setPicked] = useState<string | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
@@ -48,6 +84,10 @@ export function DriverPickerModal({ onPick, onClose }: DriverPickerModalProps) {
         onPick(picked);
       }
     }
+  }
+
+  if (narrow) {
+    return <PhoneDrivers choices={choices} onPick={(choice) => onPick(choice.id)} onClose={onClose} />;
   }
 
   return (

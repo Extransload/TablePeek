@@ -4,6 +4,7 @@ import type {
   GridEditHandlers,
   GridPeek,
   GridSelection,
+  GridTouch,
   SelectedRows,
   SortIndicator,
 } from "../grid/CanvasGrid";
@@ -51,6 +52,8 @@ interface GridHostProps {
   themeKey?: string;
   // See TableGrid.
   peek?: GridPeek | null;
+  // See TableGrid; with it, rows aren't edited in place.
+  touch?: GridTouch | null;
 }
 
 // "a,b" with b picked → "a"; with c picked → "a,b,c".
@@ -71,7 +74,7 @@ export const GridHost = forwardRef<GridHostHandle, GridHostProps>(function GridH
 
   let editing: GridEditHandlers | null = null;
   const meta = result?.meta ?? null;
-  if (result !== null && meta !== null && meta.sourceTable !== null) {
+  if (result !== null && meta !== null && meta.sourceTable !== null && (props.touch ?? null) === null) {
     const source = result.source;
     const pk = meta.pk;
     const keyed = pk !== null && pk.length > 0 && pk.every((name) => meta.columns.includes(name));
@@ -147,6 +150,7 @@ export const GridHost = forwardRef<GridHostHandle, GridHostProps>(function GridH
       onLink={props.onLink}
       themeKey={props.themeKey}
       peek={props.peek}
+      touch={props.touch}
     />
   );
 });
